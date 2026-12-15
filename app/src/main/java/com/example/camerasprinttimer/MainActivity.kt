@@ -19,9 +19,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -50,9 +53,21 @@ import androidx.core.content.ContextCompat
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
+private data class FlagPalette(
+    val leftRgb: Int,
+    val rightRgb: Int
+)
+
 private data class LapPoint(
+    val id: Int,
     val distanceMeters: Double,
-    val calibrated: Boolean = false
+    val palette: FlagPalette? = null
+)
+
+private data class CalibrationTarget(
+    val kind: String,
+    val lapId: Int? = null,
+    val returnToLapMenu: Boolean = false
 )
 
 @Composable
@@ -63,19 +78,14 @@ fun CameraSprintTimerTheme(content: @Composable () -> Unit) {
 class MainActivity : ComponentActivity() {
 
     private lateinit var cameraExecutor: ExecutorService
-    private val TAG = "MainActivity"
+    private val tag = "MainActivity"
 
     private var hasCameraPermission by mutableStateOf(false)
-    private var previewView: PreviewView? = null
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) {
-                hasCameraPermission = true
-                setupCamera()
-            } else {
-                finish()
-            }
+            hasCameraPermission = granted
+            if (!granted) finish()
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -90,18 +100,16 @@ class MainActivity : ComponentActivity() {
 
         if (!hasCameraPermission) {
             permissionLauncher.launch(Manifest.permission.CAMERA)
-        } else {
-            setupCamera()
         }
 
         setContent {
             CameraSprintTimerTheme {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
+                    color = Color.Black
                 ) {
                     if (hasCameraPermission) {
-                        CameraPreview()
+                        CameraScreen()
                     } else {
                         Box(
                             modifier = Modifier
@@ -111,9 +119,7 @@ class MainActivity : ComponentActivity() {
                         ) {
                             Text(
                                 text = "Camera permission required",
-                                color = Color.White,
-                                modifier = Modifier.padding(24.dp),
-                                textAlign = TextAlign.Center
+                                color = Color.White
                             )
                         }
                     }
@@ -122,98 +128,106 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun setupCamera() {
-        val providerFuture =
-            ProcessCameraProvider.getInstance(this@MainActivity)
-
-        providerFuture.addListener({
-            try {
-                providerFuture.get()
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to initialize camera provider", e)
-            }
-        }, ContextCompat.getMainExecutor(this@MainActivity))
-    }
-
     @Composable
-    fun CameraPreview() {
+    private fun CameraScreen() {
+        var previewView by remember {
+            mutableStateOf<PreviewView?>(null)
+        }
         var cameraProvider by remember {
             mutableStateOf<ProcessCameraProvider?>(null)
+        }
+        var latestSample by remember {
+            mutableStateOf<FlagPalette?>(null)
+        }
+
+        var startPalette by remember {
+            mutableStateOf<FlagPalette?>(null)
+        }
+        var finishPalette by remember {
+            mutableStateOf<FlagPalette?>(null)
+        }
+        val lapPoints = remember {
+            mutableStateListOf<LapPoint>()
+        }
+        var nextLapId by remember {
+            mutableStateOf(1)
         }
 
         var segmentLengthMeters by remember {
             mutableStateOf<Double?>(null)
         }
-        var showSegmentLengthDialog by remember {
-            mutableStateOf(false)
-        }
-        var segmentLengthInput by remember {
+        var segmentInput by remember {
             mutableStateOf("")
         }
-
-        var showLapDistancesDialog by remember {
+        var showSegmentDialog by remember {
             mutableStateOf(false)
         }
+
         var lapDistanceInput by remember {
             mutableStateOf("")
         }
-        val lapPoints = remember {
-            mutableStateListOf<LapPoint>()
+        var showLapMenu by remember {
+            mutableStateOf(false)
         }
 
         var useTwoFlags by remember {
             mutableStateOf(false)
         }
+        var calibrationTarget by remember {
+            mutableStateOf<CalibrationTarget?>(null)
+        }
+
+        val frameAnalyzer = remember {
+            GateColorAnalyzer { leftRgb, rightRgb ->
+                runOnUiThread {
+                    latestSample = FlagPalette(leftRgb, rightRgb)
+                }
+            }
+        }
 
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { context ->
-                PreviewView(context).also {
-                    previewView = it
-                    it.scaleType = PreviewView.ScaleType.FILL_CENTER
+                PreviewView(context).apply {
+                    scaleType = PreviewView.ScaleType.FILL_CENTER
+                    implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                    previewView = this
                 }
-            },
-            update = {
-                val providerFuture =
-                    ProcessCameraProvider.getInstance(this@MainActivity)
-
-                providerFuture.addListener({
-                    try {
-                        cameraProvider = providerFuture.get()
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Failed to get camera provider", e)
-                    }
-                }, ContextCompat.getMainExecutor(this@MainActivity))
             }
         )
+
+        LaunchedEffect(previewView) {
+            if (previewView != null) {
+                val providerFuture =
+                    ProcessCameraProvider.getInstance(this@MainActivity)
+                providerFuture.addListener(
+                    {
+                        try {
+                            cameraProvider = providerFuture.get()
+                        } catch (exception: Exception) {
+                            Log.e(tag, "Failed to get camera provider", exception)
+                        }
+                    },
+                    ContextCompat.getMainExecutor(this@MainActivity)
+                )
+            }
+        }
 
         LaunchedEffect(cameraProvider, previewView) {
             val provider = cameraProvider
             val view = previewView
-
-            if (provider == null || view == null) {
-                return@LaunchedEffect
-            }
+            if (provider == null || view == null) return@LaunchedEffect
 
             val preview = Preview.Builder()
                 .build()
-                .also {
-                    it.setSurfaceProvider(view.surfaceProvider)
-                }
+                .also { it.setSurfaceProvider(view.surfaceProvider) }
 
-            val imageAnalyzer = ImageAnalysis.Builder()
-                .setBackpressureStrategy(
-                    ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST
-                )
-                .setOutputImageFormat(
-                    ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888
-                )
+            val analysis = ImageAnalysis.Builder()
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                 .build()
                 .also {
-                    it.setAnalyzer(
-                        cameraExecutor,
-                        GateColorAnalyzer()
-                    )
+                    it.setAnalyzer(cameraExecutor, frameAnalyzer)
                 }
 
             try {
@@ -222,150 +236,91 @@ class MainActivity : ComponentActivity() {
                     this@MainActivity,
                     CameraSelector.DEFAULT_BACK_CAMERA,
                     preview,
-                    imageAnalyzer
+                    analysis
                 )
-            } catch (e: Exception) {
-                Log.e(TAG, "Use case binding failed", e)
+            } catch (exception: Exception) {
+                Log.e(tag, "Failed to bind camera use cases", exception)
             }
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            Color.Black.copy(alpha = 0.72f),
-                            RoundedCornerShape(14.dp)
-                        )
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "CALIBRATION",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.fillMaxWidth(),
-                        textAlign = TextAlign.Center
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        PlaceholderButton(
-                            text = "START SIGN",
-                            modifier = Modifier.weight(1f)
-                        )
-                        PlaceholderButton(
-                            text = "LAP SIGN",
-                            modifier = Modifier.weight(1f)
-                        )
-                        PlaceholderButton(
-                            text = "FINISH SIGN",
-                            modifier = Modifier.weight(1f)
-                        )
+            if (calibrationTarget == null) {
+                MainControls(
+                    startCalibrated = startPalette != null,
+                    finishCalibrated = finishPalette != null,
+                    segmentLengthMeters = segmentLengthMeters,
+                    lapCount = lapPoints.size,
+                    useTwoFlags = useTwoFlags,
+                    onCalibrateStart = {
+                        calibrationTarget = CalibrationTarget(kind = "START")
+                    },
+                    onCalibrateFinish = {
+                        calibrationTarget = CalibrationTarget(kind = "FINISH")
+                    },
+                    onOpenLaps = {
+                        showLapMenu = true
+                    },
+                    onSegmentLength = {
+                        segmentInput = segmentLengthMeters?.let(::formatMeters) ?: ""
+                        showSegmentDialog = true
+                    },
+                    onToggleFlagMode = {
+                        useTwoFlags = !useTwoFlags
                     }
+                )
+            } else {
+                CalibrationScreen(
+                    targetName = calibrationTarget!!.let { target ->
+                        if (target.kind == "LAP") {
+                            val lapIndex = lapPoints.indexOfFirst { it.id == target.lapId }
+                            val lapNumber = if (lapIndex >= 0) lapIndex + 1 else 1
+                            "LAP $lapNumber"
+                        } else {
+                            target.kind
+                        }
+                    },
+                    sampleAvailable = latestSample != null,
+                    sample = latestSample,
+                    onCancel = {
+                        val target = calibrationTarget
+                        calibrationTarget = null
+                        showLapMenu = target?.returnToLapMenu == true
+                    },
+                    onCalibrate = {
+                        val target = calibrationTarget
+                        val sample = latestSample
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        PlaceholderButton(
-                            text = segmentLengthMeters?.let {
-                                "LENGTH: ${formatMeters(it)} m"
-                            } ?: "SEGMENT LENGTH",
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                segmentLengthInput =
-                                    segmentLengthMeters?.let(::formatMeters) ?: ""
-                                showSegmentLengthDialog = true
+                        if (target != null && sample != null) {
+                            when (target.kind) {
+                                "START" -> startPalette = sample
+                                "FINISH" -> finishPalette = sample
+                                "LAP" -> {
+                                    val index = lapPoints.indexOfFirst {
+                                        it.id == target.lapId
+                                    }
+                                    if (index >= 0) {
+                                        lapPoints[index] =
+                                            lapPoints[index].copy(palette = sample)
+                                    }
+                                }
                             }
-                        )
 
-                        PlaceholderButton(
-                            text = "LAP DISTANCES (${lapPoints.size})",
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                lapDistanceInput = ""
-                                showLapDistancesDialog = true
-                            }
-                        )
-
-                        PlaceholderButton(
-                            text = if (useTwoFlags) {
-                                "2 FLAG MODE"
-                            } else {
-                                "1 FLAG MODE"
-                            },
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                useTwoFlags = !useTwoFlags
-                            }
-                        )
+                            calibrationTarget = null
+                            showLapMenu = target.returnToLapMenu
+                        }
                     }
-                }
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            Color.Black.copy(alpha = 0.78f),
-                            RoundedCornerShape(16.dp)
-                        )
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = "--:--.---",
-                        color = Color.White,
-                        fontSize = 38.sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center
-                    )
-
-                    Text(
-                        text = "Laps: --  |  Segment: --",
-                        color = Color.LightGray,
-                        fontSize = 14.sp,
-                        textAlign = TextAlign.Center
-                    )
-
-                    Button(
-                        onClick = { },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFFB71C1C),
-                            contentColor = Color.White
-                        )
-                    ) {
-                        Text(
-                            text = "START TRACKING",
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
+                )
             }
         }
 
-        if (showSegmentLengthDialog) {
+        if (showSegmentDialog && calibrationTarget == null) {
             AlertDialog(
-                onDismissRequest = {
-                    showSegmentLengthDialog = false
-                },
-                title = {
-                    Text("Segment length")
-                },
+                onDismissRequest = { showSegmentDialog = false },
+                title = { Text("Segment length") },
                 text = {
                     OutlinedTextField(
-                        value = segmentLengthInput,
-                        onValueChange = { segmentLengthInput = it },
+                        value = segmentInput,
+                        onValueChange = { segmentInput = it },
                         label = { Text("Distance in meters") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(
@@ -376,14 +331,10 @@ class MainActivity : ComponentActivity() {
                 confirmButton = {
                     TextButton(
                         onClick = {
-                            val parsed = segmentLengthInput
-                                .trim()
-                                .replace(',', '.')
-                                .toDoubleOrNull()
-
-                            if (parsed != null && parsed > 0.0) {
-                                segmentLengthMeters = parsed
-                                showSegmentLengthDialog = false
+                            val value = parseMeters(segmentInput)
+                            if (value != null) {
+                                segmentLengthMeters = value
+                                showSegmentDialog = false
                             }
                         }
                     ) {
@@ -391,55 +342,85 @@ class MainActivity : ComponentActivity() {
                     }
                 },
                 dismissButton = {
-                    TextButton(
-                        onClick = {
-                            showSegmentLengthDialog = false
-                        }
-                    ) {
+                    TextButton(onClick = { showSegmentDialog = false }) {
                         Text("Cancel")
                     }
                 }
             )
         }
 
-        if (showLapDistancesDialog) {
+        if (showLapMenu && calibrationTarget == null) {
             AlertDialog(
-                onDismissRequest = {
-                    showLapDistancesDialog = false
-                },
-                title = {
-                    Text("Lap distances")
-                },
+                onDismissRequest = { showLapMenu = false },
+                title = { Text("Lap distances") },
                 text = {
                     Column(
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        modifier = Modifier
+                            .heightIn(max = 420.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         if (lapPoints.isEmpty()) {
                             Text("No lap points added yet.")
-                        } else {
-                            lapPoints.forEachIndexed { index, lap ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "Lap ${index + 1}: " +
-                                            "${formatMeters(lap.distanceMeters)} m"
+                        }
+
+                        lapPoints.forEachIndexed { index, lap ->
+                            val calibrated = lap.palette != null
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        Color(0xFFEEEEEE),
+                                        RoundedCornerShape(10.dp)
                                     )
-                                    Text(
-                                        text = if (lap.calibrated) {
-                                            "Calibrated"
-                                        } else {
-                                            "Please calibrate"
-                                        },
-                                        color = if (lap.calibrated) {
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Lap ${index + 1}: " +
+                                        "${formatMeters(lap.distanceMeters)} m",
+                                    fontWeight = FontWeight.SemiBold
+                                )
+
+                                Text(
+                                    text = if (calibrated) {
+                                        "Calibrated"
+                                    } else {
+                                        "Please calibrate"
+                                    },
+                                    color = if (calibrated) {
+                                        Color(0xFF2E7D32)
+                                    } else {
+                                        Color(0xFFC62828)
+                                    },
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+
+                                Button(
+                                    onClick = {
+                                        showLapMenu = false
+                                        calibrationTarget = CalibrationTarget(
+                                            kind = "LAP",
+                                            lapId = lap.id,
+                                            returnToLapMenu = true
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (calibrated) {
                                             Color(0xFF2E7D32)
                                         } else {
                                             Color(0xFFC62828)
-                                        },
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
+                                        }
+                                    )
+                                ) {
+                                    Text(
+                                        if (calibrated) {
+                                            "Recalibrate lap flag"
+                                        } else {
+                                            "Calibrate lap flag"
+                                        }
                                     )
                                 }
                             }
@@ -457,30 +438,25 @@ class MainActivity : ComponentActivity() {
 
                         Button(
                             onClick = {
-                                val parsed = lapDistanceInput
-                                    .trim()
-                                    .replace(',', '.')
-                                    .toDoubleOrNull()
-
-                                if (parsed != null && parsed > 0.0) {
+                                val value = parseMeters(lapDistanceInput)
+                                if (value != null) {
                                     lapPoints.add(
-                                        LapPoint(distanceMeters = parsed)
+                                        LapPoint(
+                                            id = nextLapId++,
+                                            distanceMeters = value
+                                        )
                                     )
                                     lapDistanceInput = ""
                                 }
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("ADD LAP")
+                            Text("Add lap")
                         }
                     }
                 },
                 confirmButton = {
-                    TextButton(
-                        onClick = {
-                            showLapDistancesDialog = false
-                        }
-                    ) {
+                    TextButton(onClick = { showLapMenu = false }) {
                         Text("Done")
                     }
                 }
@@ -489,39 +465,194 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun PlaceholderButton(
-        text: String,
-        modifier: Modifier,
-        onClick: () -> Unit = {}
+    private fun MainControls(
+        startCalibrated: Boolean,
+        finishCalibrated: Boolean,
+        segmentLengthMeters: Double?,
+        lapCount: Int,
+        useTwoFlags: Boolean,
+        onCalibrateStart: () -> Unit,
+        onCalibrateFinish: () -> Unit,
+        onOpenLaps: () -> Unit,
+        onSegmentLength: () -> Unit,
+        onToggleFlagMode: () -> Unit
     ) {
-        Button(
-            onClick = onClick,
-            modifier = modifier,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = Color(0xFF263238),
-                contentColor = Color.White
-            ),
-            shape = RoundedCornerShape(8.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = text,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.Center
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Color.Black.copy(alpha = 0.76f),
+                        RoundedCornerShape(14.dp)
+                    )
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "FLAG CALIBRATION",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    StatusButton(
+                        text = "START",
+                        calibrated = startCalibrated,
+                        modifier = Modifier.weight(1f),
+                        onClick = onCalibrateStart
+                    )
+                    StatusButton(
+                        text = "FINISH",
+                        calibrated = finishCalibrated,
+                        modifier = Modifier.weight(1f),
+                        onClick = onCalibrateFinish
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    NeutralButton(
+                        text = segmentLengthMeters?.let {
+                            "${formatMeters(it)} m"
+                        } ?: "SEGMENT LENGTH",
+                        modifier = Modifier.weight(1f),
+                        onClick = onSegmentLength
+                    )
+                    NeutralButton(
+                        text = "LAP DISTANCES ($lapCount)",
+                        modifier = Modifier.weight(1f),
+                        onClick = onOpenLaps
+                    )
+                    NeutralButton(
+                        text = if (useTwoFlags) "2 FLAG MODE" else "1 FLAG MODE",
+                        modifier = Modifier.weight(1f),
+                        onClick = onToggleFlagMode
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Color.Black.copy(alpha = 0.80f),
+                        RoundedCornerShape(16.dp)
+                    )
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "--:--.---",
+                    color = Color.White,
+                    fontSize = 38.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Laps: --  |  Segment: --",
+                    color = Color.LightGray,
+                    fontSize = 14.sp
+                )
+                Button(
+                    onClick = { },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFFB71C1C),
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("START TRACKING", fontWeight = FontWeight.Bold)
+                }
+            }
         }
     }
 
-    private fun formatMeters(meters: Double): String {
-        return if (meters % 1.0 == 0.0) {
-            meters.toLong().toString()
-        } else {
-            meters.toString()
-        }
-    }
+    @Composable
+    private fun CalibrationScreen(
+        targetName: String,
+        sampleAvailable: Boolean,
+        sample: FlagPalette?,
+        onCancel: () -> Unit,
+        onCalibrate: () -> Unit
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Transparent)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .padding(18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "Calibrating $targetName flag",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 20.sp
+                )
+                Text(
+                    text = "Please point camera close so only the flag is on the camera view.",
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+                Text(
+                    text = "Left color on the left, right color on the right.",
+                    color = Color.LightGray,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
 
-    override fun onDestroy() {
-        super.onDestroy()
-        cameraExecutor.shutdown()
-    }
-}
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(vertical = 120.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 24.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 1.dp)
+                            .background(Color.Transparent)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(vertical = 0.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Transparent)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 0.dp)
+                        .background(Color.Transparent),
