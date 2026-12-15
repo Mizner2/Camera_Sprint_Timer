@@ -1,2 +1,2 @@
--webkit-transform: scaleX(-1);
-transform: scaleX(-1);
+rootProject.name = "CameraSprintTimer"
+include(":app")
