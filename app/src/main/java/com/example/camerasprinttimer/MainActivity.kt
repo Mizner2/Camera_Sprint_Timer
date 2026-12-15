@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -146,6 +147,7 @@ class MainActivity : ComponentActivity() {
         var finishPalette by remember {
             mutableStateOf<FlagPalette?>(null)
         }
+
         val lapPoints = remember {
             mutableStateListOf<LapPoint>()
         }
@@ -200,6 +202,7 @@ class MainActivity : ComponentActivity() {
             if (previewView != null) {
                 val providerFuture =
                     ProcessCameraProvider.getInstance(this@MainActivity)
+
                 providerFuture.addListener(
                     {
                         try {
@@ -216,7 +219,10 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(cameraProvider, previewView) {
             val provider = cameraProvider
             val view = previewView
-            if (provider == null || view == null) return@LaunchedEffect
+
+            if (provider == null || view == null) {
+                return@LaunchedEffect
+            }
 
             val preview = Preview.Builder()
                 .build()
@@ -252,16 +258,19 @@ class MainActivity : ComponentActivity() {
                     lapCount = lapPoints.size,
                     useTwoFlags = useTwoFlags,
                     onCalibrateStart = {
-                        calibrationTarget = CalibrationTarget(kind = "START")
+                        latestSample = null
+                        calibrationTarget = CalibrationTarget("START")
                     },
                     onCalibrateFinish = {
-                        calibrationTarget = CalibrationTarget(kind = "FINISH")
+                        latestSample = null
+                        calibrationTarget = CalibrationTarget("FINISH")
                     },
                     onOpenLaps = {
                         showLapMenu = true
                     },
                     onSegmentLength = {
-                        segmentInput = segmentLengthMeters?.let(::formatMeters) ?: ""
+                        segmentInput =
+                            segmentLengthMeters?.let(::formatMeters) ?: ""
                         showSegmentDialog = true
                     },
                     onToggleFlagMode = {
@@ -269,34 +278,33 @@ class MainActivity : ComponentActivity() {
                     }
                 )
             } else {
+                val target = calibrationTarget!!
+                val targetName = if (target.kind == "LAP") {
+                    val index = lapPoints.indexOfFirst { it.id == target.lapId }
+                    "LAP ${if (index >= 0) index + 1 else 1}"
+                } else {
+                    target.kind
+                }
+
                 CalibrationScreen(
-                    targetName = calibrationTarget!!.let { target ->
-                        if (target.kind == "LAP") {
-                            val lapIndex = lapPoints.indexOfFirst { it.id == target.lapId }
-                            val lapNumber = if (lapIndex >= 0) lapIndex + 1 else 1
-                            "LAP $lapNumber"
-                        } else {
-                            target.kind
-                        }
-                    },
-                    sampleAvailable = latestSample != null,
+                    targetName = targetName,
                     sample = latestSample,
                     onCancel = {
-                        val target = calibrationTarget
+                        val previousTarget = calibrationTarget
                         calibrationTarget = null
-                        showLapMenu = target?.returnToLapMenu == true
+                        showLapMenu = previousTarget?.returnToLapMenu == true
                     },
                     onCalibrate = {
-                        val target = calibrationTarget
+                        val currentTarget = calibrationTarget
                         val sample = latestSample
 
-                        if (target != null && sample != null) {
-                            when (target.kind) {
+                        if (currentTarget != null && sample != null) {
+                            when (currentTarget.kind) {
                                 "START" -> startPalette = sample
                                 "FINISH" -> finishPalette = sample
                                 "LAP" -> {
                                     val index = lapPoints.indexOfFirst {
-                                        it.id == target.lapId
+                                        it.id == currentTarget.lapId
                                     }
                                     if (index >= 0) {
                                         lapPoints[index] =
@@ -306,7 +314,7 @@ class MainActivity : ComponentActivity() {
                             }
 
                             calibrationTarget = null
-                            showLapMenu = target.returnToLapMenu
+                            showLapMenu = currentTarget.returnToLapMenu
                         }
                     }
                 )
@@ -366,6 +374,7 @@ class MainActivity : ComponentActivity() {
 
                         lapPoints.forEachIndexed { index, lap ->
                             val calibrated = lap.palette != null
+
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -381,7 +390,6 @@ class MainActivity : ComponentActivity() {
                                         "${formatMeters(lap.distanceMeters)} m",
                                     fontWeight = FontWeight.SemiBold
                                 )
-
                                 Text(
                                     text = if (calibrated) {
                                         "Calibrated"
@@ -396,9 +404,9 @@ class MainActivity : ComponentActivity() {
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp
                                 )
-
                                 Button(
                                     onClick = {
+                                        latestSample = null
                                         showLapMenu = false
                                         calibrationTarget = CalibrationTarget(
                                             kind = "LAP",
@@ -582,16 +590,11 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun CalibrationScreen(
         targetName: String,
-        sampleAvailable: Boolean,
         sample: FlagPalette?,
         onCancel: () -> Unit,
         onCalibrate: () -> Unit
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Transparent)
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -613,46 +616,155 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.padding(top = 8.dp)
                 )
                 Text(
-                    text = "Left color on the left, right color on the right.",
+                    text = "Place the left color on the left and the right color on the right.",
                     color = Color.LightGray,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(top = 6.dp)
                 )
             }
 
+            // The line separates the areas sampled as the flag's left and right colors.
             Box(
                 modifier = Modifier
+                    .align(Alignment.Center)
                     .fillMaxSize()
-                    .padding(vertical = 120.dp),
+                    .padding(top = 20.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Box(
                     modifier = Modifier
+                        .width(2.dp)
                         .fillMaxSize()
-                        .padding(horizontal = 24.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 1.dp)
-                            .background(Color.Transparent)
+                        .background(Color.Red)
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.84f))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (sample != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "LEFT",
+                            color = Color(sample.leftRgb),
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "RIGHT",
+                            color = Color(sample.rightRgb),
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Waiting for camera color sample…",
+                        color = Color.White,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(vertical = 0.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Transparent)
+                Button(
+                    onClick = onCalibrate,
+                    enabled = sample != null,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF2E7D32)
                     )
+                ) {
+                    Text("CALIBRATE")
                 }
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 0.dp)
-                        .background(Color.Transparent),
+                TextButton(
+                    onClick = onCancel,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Cancel", color = Color.White)
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun StatusButton(
+        text: String,
+        calibrated: Boolean,
+        modifier: Modifier,
+        onClick: () -> Unit
+    ) {
+        Button(
+            onClick = onClick,
+            modifier = modifier,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (calibrated) {
+                    Color(0xFF2E7D32)
+                } else {
+                    Color(0xFFC62828)
+                },
+                contentColor = Color.White
+            ),
+            shape = RoundedCornerShape(8.dp)
+        ) {
+            Text(
+                text = if (calibrated) "$text ✓" else "CALIBRATE $text",
+                textAlign = TextAlign.Center,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+
+    @Composable
+    private fun NeutralButton(
+        text: String,
+        modifier: Modifier,
+        onClick: () -> Unit
+    ) {
+        Button(
+            onClick = onClick,
+            modifier = modifier,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color(0xFF263238),
+                contentColor = Color.White
+            ),
+            shape = RoundedCornerShape(8.dp)
+        ) {
+            Text(
+                text = text,
+                textAlign = TextAlign.Center,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+
+    private fun parseMeters(text: String): Double? {
+        return text.trim()
+            .replace(',', '.')
+            .toDoubleOrNull()
+            ?.takeIf { it > 0.0 }
+    }
+
+    private fun formatMeters(meters: Double): String {
+        return if (meters % 1.0 == 0.0) {
+            meters.toLong().toString()
+        } else {
+            meters.toString()
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (::cameraExecutor.isInitialized) {
+            cameraExecutor.shutdown()
+        }
+    }
+}
