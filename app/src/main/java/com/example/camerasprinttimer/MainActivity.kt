@@ -348,6 +348,7 @@ class MainActivity : ComponentActivity() {
                 .also { it.setSurfaceProvider(view.surfaceProvider) }
 
             val analysis = ImageAnalysis.Builder()
+                .setTargetResolution(android.util.Size(864, 1536))
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                 .build()

@@ -18,7 +18,7 @@ internal class GateColorAnalyzer(
 ) : ImageAnalysis.Analyzer {
 
     private val gradientOffsetsPixels = intArrayOf(1, 2, 3, 5, 8, 11)
-    private val minimumBoundaryLengthPixels = 20
+    private val minimumBoundaryLengthPixels = 7
     private val minimumColorBrightness = 45
     private val lowLightColorToleranceSquared = 100 * 100
     private val minimumBrightnessRatio = 0.2f
