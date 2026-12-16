@@ -12,7 +12,8 @@ internal class GateColorAnalyzer(
         leftRgb: Int,
         rightRgb: Int,
         timestampNanos: Long,
-        visibleGates: Set<GateId>
+        visibleGates: Set<GateId>,
+        boundaryLines: Map<GateId, DetectedBoundaryLine>
     ) -> Unit
 ) : ImageAnalysis.Analyzer {
 
@@ -31,53 +32,51 @@ internal class GateColorAnalyzer(
 
             val leftRgb = averageRegionRgb(
                 image = image,
-                left = 0.10f,
-                right = 0.45f,
-                top = 0.25f,
-                bottom = 0.75f
+                left = FlagCalibrationRoi.left,
+                right = FlagCalibrationRoi.centerX - FlagCalibrationRoi.centerGap,
+                top = FlagCalibrationRoi.top,
+                bottom = FlagCalibrationRoi.bottom
             )
 
             val rightRgb = averageRegionRgb(
                 image = image,
-                left = 0.55f,
-                right = 0.90f,
-                top = 0.25f,
-                bottom = 0.75f
+                left = FlagCalibrationRoi.centerX + FlagCalibrationRoi.centerGap,
+                right = FlagCalibrationRoi.right,
+                top = FlagCalibrationRoi.top,
+                bottom = FlagCalibrationRoi.bottom
             )
 
             val targets = detectionTargets
-            val visibleGates = targets
-                .asSequence()
-                .filter { target ->
-                    matchesPalette(
-                        image = image,
-                        palette = target.palette
-                    )
+            val boundaryLines = buildMap {
+                targets.forEach { target ->
+                    detectBoundary(image, target.palette)?.let { boundary ->
+                        put(target.id, boundary)
+                    }
                 }
-                .map { it.id }
-                .toSet()
+            }
 
             onFrameAnalyzed(
                 leftRgb,
                 rightRgb,
                 image.imageInfo.timestamp,
-                visibleGates
+                boundaryLines.keys,
+                boundaryLines
             )
         } finally {
             image.close()
         }
     }
 
-    private fun matchesPalette(
+    private fun detectBoundary(
         image: ImageProxy,
         palette: FlagPalette
-    ): Boolean {
+    ): DetectedBoundaryLine? {
         val expected = colorDifference(palette.leftRgb, palette.rightRgb)
         val expectedMagnitudeSquared =
             expected.red * expected.red +
                 expected.green * expected.green +
                 expected.blue * expected.blue
-        if (expectedMagnitudeSquared < 30 * 30) return false
+        if (expectedMagnitudeSquared < 30 * 30) return null
 
         val yPlane = image.planes[0]
         val uPlane = image.planes[1]
@@ -94,20 +93,27 @@ internal class GateColorAnalyzer(
         val verticalStep = (displayHeight / 320).coerceAtLeast(1)
         val colorToleranceSquared = 145 * 145
         var consecutiveMatchingRows = 0
+        var currentRunStart = 0f
+        var currentRunEnd = 0f
+        var longestRunStart = 0f
+        var longestRunEnd = 0f
+        var longestRunLength = 0
+        val roiStartY = (FlagCalibrationRoi.top * displayHeight).toInt()
+        val roiEndY = (FlagCalibrationRoi.bottom * displayHeight).toInt()
 
-        for (displayY in (displayHeight / 10)..(displayHeight * 9 / 10) step verticalStep) {
+        for (displayY in roiStartY..roiEndY step verticalStep) {
             val yFraction = (displayY + 0.5f) / displayHeight
             var rowMatches = false
 
             for (offsetPixels in gradientOffsetsPixels) {
                 val edgeOffset = offsetPixels.toFloat() / displayWidth
                 val leftPoint = displayToImageCoordinates(
-                    0.5f - edgeOffset,
+                    FlagCalibrationRoi.centerX - edgeOffset,
                     yFraction,
                     image.imageInfo.rotationDegrees
                 )
                 val rightPoint = displayToImageCoordinates(
-                    0.5f + edgeOffset,
+                    FlagCalibrationRoi.centerX + edgeOffset,
                     yFraction,
                     image.imageInfo.rotationDegrees
                 )
@@ -149,13 +155,31 @@ internal class GateColorAnalyzer(
             }
 
             consecutiveMatchingRows = if (rowMatches) {
+                if (consecutiveMatchingRows == 0) {
+                    currentRunStart = yFraction
+                }
+                currentRunEnd = yFraction
                 consecutiveMatchingRows + 1
             } else {
+                if (consecutiveMatchingRows > longestRunLength) {
+                    longestRunLength = consecutiveMatchingRows
+                    longestRunStart = currentRunStart
+                    longestRunEnd = currentRunEnd
+                }
                 0
             }
-            if (consecutiveMatchingRows >= 2) return true
         }
-        return false
+        if (consecutiveMatchingRows > longestRunLength) {
+            longestRunLength = consecutiveMatchingRows
+            longestRunStart = currentRunStart
+            longestRunEnd = currentRunEnd
+        }
+
+        return if (longestRunLength >= 3) {
+            DetectedBoundaryLine(longestRunStart, longestRunEnd)
+        } else {
+            null
+        }
     }
 
     private fun pixelRgb(

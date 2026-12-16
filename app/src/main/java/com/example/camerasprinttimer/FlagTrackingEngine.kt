@@ -21,6 +21,20 @@ internal data class FlagDetectionTarget(
     val palette: FlagPalette
 )
 
+internal data class DetectedBoundaryLine(
+    val startYFraction: Float,
+    val endYFraction: Float
+)
+
+internal object FlagCalibrationRoi {
+    const val left = 0.26f
+    const val right = 0.74f
+    const val top = 0.32f
+    const val bottom = 0.68f
+    const val centerX = 0.5f
+    const val centerGap = 0.02f
+}
+
 internal data class TrackingEvent(
     val gateId: GateId,
     val elapsedMs: Long,

@@ -15,10 +15,12 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -169,6 +171,9 @@ class MainActivity : ComponentActivity() {
         var detectedGateIds by remember {
             mutableStateOf<Set<GateId>>(emptySet())
         }
+        var detectedBoundaryLines by remember {
+            mutableStateOf<Map<GateId, DetectedBoundaryLine>>(emptyMap())
+        }
 
         var startPalette by remember {
             mutableStateOf<FlagPalette?>(null)
@@ -209,12 +214,20 @@ class MainActivity : ComponentActivity() {
         }
 
         val frameAnalyzer = remember {
-            GateColorAnalyzer { leftRgb, rightRgb, timestampNanos, visibleGates ->
+            GateColorAnalyzer {
+                    leftRgb,
+                    rightRgb,
+                    timestampNanos,
+                    visibleGates,
+                    boundaryLines ->
                 runOnUiThread {
                     latestSample = FlagPalette(leftRgb, rightRgb)
                     if (trackingStatus == TrackingStatus.TRACKING) {
                         if (detectedGateIds != visibleGates) {
                             detectedGateIds = visibleGates
+                        }
+                        if (detectedBoundaryLines != boundaryLines) {
+                            detectedBoundaryLines = boundaryLines
                         }
                         val event = trackingEngine.onFrame(
                             timestampNanos,
@@ -374,6 +387,32 @@ class MainActivity : ComponentActivity() {
             .ifEmpty { "No flag detected" }
 
         Box(modifier = Modifier.fillMaxSize()) {
+            if (trackingStatus == TrackingStatus.TRACKING &&
+                detectedBoundaryLines.isNotEmpty()
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    detectedBoundaryLines.forEach { (gateId, boundary) ->
+                        val color = when (gateId.type) {
+                            GateType.START -> Color(0xFF00E676)
+                            GateType.LAP -> Color(0xFFFFD740)
+                            GateType.FINISH -> Color(0xFF40C4FF)
+                        }
+                        drawLine(
+                            color = color,
+                            start = Offset(
+                                x = size.width * FlagCalibrationRoi.centerX,
+                                y = size.height * boundary.startYFraction
+                            ),
+                            end = Offset(
+                                x = size.width * FlagCalibrationRoi.centerX,
+                                y = size.height * boundary.endYFraction
+                            ),
+                            strokeWidth = 3.dp.toPx()
+                        )
+                    }
+                }
+            }
+
             if (calibrationTarget == null) {
                 MainControls(
                     startCalibrated = startPalette != null,
@@ -419,6 +458,7 @@ class MainActivity : ComponentActivity() {
                             timingRecords.clear()
                             currentElapsedMs = 0L
                             detectedGateIds = emptySet()
+                            detectedBoundaryLines = emptyMap()
                             frameAnalyzer.setDetectionTargets(detectionTargets)
                             trackingEngine.start(detectionTargets.map { it.id })
                             trackingStatus = TrackingStatus.TRACKING
@@ -429,6 +469,7 @@ class MainActivity : ComponentActivity() {
                             trackingEngine.stop(SystemClock.elapsedRealtimeNanos())
                             currentElapsedMs = trackingEngine.elapsedMs
                             detectedGateIds = emptySet()
+                            detectedBoundaryLines = emptyMap()
                             trackingStatus = TrackingStatus.ENDED
                         }
                     }
@@ -875,7 +916,7 @@ class MainActivity : ComponentActivity() {
                     fontSize = 20.sp
                 )
                 Text(
-                    text = "Please point camera close so only the flag is on the camera view.",
+                    text = "Fit the flag inside the red square, with its color boundary on the center line.",
                     color = Color.White,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(top = 8.dp)
@@ -888,12 +929,12 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            // The line separates the areas sampled as the flag's left and right colors.
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .fillMaxSize()
-                    .padding(top = 20.dp),
+                    .fillMaxWidth(0.8f)
+                    .aspectRatio(1f)
+                    .border(2.dp, Color.Red),
                 contentAlignment = Alignment.Center
             ) {
                 Box(
