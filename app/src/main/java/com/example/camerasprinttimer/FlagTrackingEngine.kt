@@ -52,8 +52,10 @@ internal data class TrackingEvent(
 internal class FlagTrackingEngine {
 
     private val reappearanceWindowNanos = 200_000_000L
+    private val minimumVisibleDurationNanos = 300_000_000L
     private var gateIds: List<GateId> = emptyList()
     private val lastVisible = mutableMapOf<GateId, Boolean>()
+    private val visibleSinceNanos = mutableMapOf<GateId, Long>()
     private val missingSinceNanos = mutableMapOf<GateId, Long>()
     private var startedAtNanos: Long? = null
     private var lastSplitMs = 0L
@@ -67,6 +69,7 @@ internal class FlagTrackingEngine {
     fun start(gates: List<GateId>) {
         gateIds = gates.distinct()
         lastVisible.clear()
+        visibleSinceNanos.clear()
         missingSinceNanos.clear()
         gateIds.forEach { lastVisible[it] = false }
         startedAtNanos = null
@@ -83,9 +86,8 @@ internal class FlagTrackingEngine {
             val isVisible = gateId in visibleGates
             val wasVisible = lastVisible[gateId] == true
 
-            if (wasVisible && !isVisible) {
-                missingSinceNanos[gateId] = timestampNanos
-            } else if (!wasVisible && isVisible) {
+            if (!wasVisible && isVisible) {
+                visibleSinceNanos[gateId] = timestampNanos
                 val missingSince = missingSinceNanos.remove(gateId)
                 if (missingSince != null &&
                     timestampNanos > missingSince &&
@@ -93,6 +95,22 @@ internal class FlagTrackingEngine {
                 ) {
                     passedGates += gateId
                 }
+            } else if (wasVisible && !isVisible) {
+                val visibleSince = visibleSinceNanos.remove(gateId)
+                if (visibleSince != null &&
+                    timestampNanos - visibleSince >= minimumVisibleDurationNanos
+                ) {
+                    missingSinceNanos[gateId] = timestampNanos
+                } else {
+                    missingSinceNanos.remove(gateId)
+                }
+            }
+
+            if (!isVisible && missingSinceNanos[gateId]?.let {
+                    timestampNanos - it >= reappearanceWindowNanos
+                } == true
+            ) {
+                missingSinceNanos.remove(gateId)
             }
 
             lastVisible[gateId] = isVisible
