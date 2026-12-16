@@ -737,7 +737,7 @@ class MainActivity : ComponentActivity() {
                         readOnly = true,
                         label = { Text("Live flag detector") },
                         modifier = Modifier.fillMaxWidth(),
-                        maxLines = 3
+                        maxLines = 2
                     )
                 }
 

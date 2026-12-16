@@ -20,6 +20,8 @@ internal class GateColorAnalyzer(
 ) : ImageAnalysis.Analyzer {
 
     private val gradientOffsetsPixels = intArrayOf(1, 2, 3, 5, 8, 11)
+    private val horizontalScanOffsetsPixels = intArrayOf(-1, 0, 1)
+    private val minimumBoundaryLengthPixels = 10
     private var fpsWindowStartNanos = 0L
     private var framesInFpsWindow = 0
     private var analyzerFps = 0f
@@ -131,53 +133,58 @@ internal class GateColorAnalyzer(
             val yFraction = (displayY + 0.5f) / displayHeight
             var rowMatches = false
 
-            for (offsetPixels in gradientOffsetsPixels) {
-                val edgeOffset = offsetPixels.toFloat() / displayWidth
-                val leftPoint = displayToImageCoordinates(
-                    FlagCalibrationRoi.centerX - edgeOffset,
-                    yFraction,
-                    image.imageInfo.rotationDegrees
-                )
-                val rightPoint = displayToImageCoordinates(
-                    FlagCalibrationRoi.centerX + edgeOffset,
-                    yFraction,
-                    image.imageInfo.rotationDegrees
-                )
-                val leftEdgeRgb = pixelRgb(
-                    image,
-                    leftPoint.first,
-                    leftPoint.second,
-                    yBuffer,
-                    uBuffer,
-                    vBuffer,
-                    yStart,
-                    uStart,
-                    vStart
-                )
-                val rightEdgeRgb = pixelRgb(
-                    image,
-                    rightPoint.first,
-                    rightPoint.second,
-                    yBuffer,
-                    uBuffer,
-                    vBuffer,
-                    yStart,
-                    uStart,
-                    vStart
-                )
-
-                if (colorDistanceSquared(leftEdgeRgb, palette.leftRgb) <=
-                    colorToleranceSquared &&
-                    colorDistanceSquared(rightEdgeRgb, palette.rightRgb) <=
-                    colorToleranceSquared &&
-                    gradientMatches(
-                        colorDifference(leftEdgeRgb, rightEdgeRgb),
-                        expected
+            for (centerOffsetPixels in horizontalScanOffsetsPixels) {
+                val scanCenterX = FlagCalibrationRoi.centerX +
+                    centerOffsetPixels.toFloat() / displayWidth
+                for (offsetPixels in gradientOffsetsPixels) {
+                    val edgeOffset = offsetPixels.toFloat() / displayWidth
+                    val leftPoint = displayToImageCoordinates(
+                        scanCenterX - edgeOffset,
+                        yFraction,
+                        image.imageInfo.rotationDegrees
                     )
-                ) {
-                    rowMatches = true
-                    break
+                    val rightPoint = displayToImageCoordinates(
+                        scanCenterX + edgeOffset,
+                        yFraction,
+                        image.imageInfo.rotationDegrees
+                    )
+                    val leftEdgeRgb = pixelRgb(
+                        image,
+                        leftPoint.first,
+                        leftPoint.second,
+                        yBuffer,
+                        uBuffer,
+                        vBuffer,
+                        yStart,
+                        uStart,
+                        vStart
+                    )
+                    val rightEdgeRgb = pixelRgb(
+                        image,
+                        rightPoint.first,
+                        rightPoint.second,
+                        yBuffer,
+                        uBuffer,
+                        vBuffer,
+                        yStart,
+                        uStart,
+                        vStart
+                    )
+
+                    if (colorDistanceSquared(leftEdgeRgb, palette.leftRgb) <=
+                        colorToleranceSquared &&
+                        colorDistanceSquared(rightEdgeRgb, palette.rightRgb) <=
+                        colorToleranceSquared &&
+                        gradientMatches(
+                            colorDifference(leftEdgeRgb, rightEdgeRgb),
+                            expected
+                        )
+                    ) {
+                        rowMatches = true
+                        break
+                    }
                 }
+                if (rowMatches) break
             }
 
             consecutiveMatchingRows = if (rowMatches) {
@@ -201,7 +208,9 @@ internal class GateColorAnalyzer(
             longestRunEnd = currentRunEnd
         }
 
-        return if (longestRunLength >= 3) {
+        return if (longestRunLength * verticalStep >=
+            minimumBoundaryLengthPixels
+        ) {
             DetectedBoundaryLine(longestRunStart, longestRunEnd)
         } else {
             null

@@ -47,7 +47,6 @@ internal class FlagTrackingEngine {
     private var gateIds: List<GateId> = emptyList()
     private val lastVisible = mutableMapOf<GateId, Boolean>()
     private val missingSinceNanos = mutableMapOf<GateId, Long>()
-    private val missingFrameCounts = mutableMapOf<GateId, Int>()
     private var startedAtNanos: Long? = null
     private var lastSplitMs = 0L
 
@@ -61,7 +60,6 @@ internal class FlagTrackingEngine {
         gateIds = gates.distinct()
         lastVisible.clear()
         missingSinceNanos.clear()
-        missingFrameCounts.clear()
         gateIds.forEach { lastVisible[it] = false }
         startedAtNanos = null
         lastSplitMs = 0L
@@ -79,16 +77,9 @@ internal class FlagTrackingEngine {
 
             if (wasVisible && !isVisible) {
                 missingSinceNanos[gateId] = timestampNanos
-                missingFrameCounts[gateId] = 1
-            } else if (!wasVisible && !isVisible &&
-                gateId in missingSinceNanos
-            ) {
-                missingFrameCounts[gateId] = 2
             } else if (!wasVisible && isVisible) {
                 val missingSince = missingSinceNanos.remove(gateId)
-                val missingFrames = missingFrameCounts.remove(gateId) ?: 0
                 if (missingSince != null &&
-                    missingFrames >= 2 &&
                     timestampNanos > missingSince &&
                     timestampNanos - missingSince < reappearanceWindowNanos
                 ) {
