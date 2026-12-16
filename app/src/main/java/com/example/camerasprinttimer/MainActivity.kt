@@ -3,6 +3,7 @@ package com.example.camerasprinttimer
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -12,6 +13,7 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -43,7 +46,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -53,17 +59,25 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-
-private data class FlagPalette(
-    val leftRgb: Int,
-    val rightRgb: Int
-)
+import kotlinx.coroutines.delay
 
 private data class LapPoint(
     val id: Int,
     val distanceMeters: Double,
     val palette: FlagPalette? = null
 )
+
+private data class TimingRecord(
+    val label: String,
+    val splitMs: Long,
+    val elapsedMs: Long
+)
+
+private enum class TrackingStatus(val buttonLabel: String) {
+    READY("START TRACKING"),
+    TRACKING("TRACKING MODE"),
+    ENDED("TRACKING ENDED")
+}
 
 private data class CalibrationTarget(
     val kind: String,
@@ -140,6 +154,18 @@ class MainActivity : ComponentActivity() {
         var latestSample by remember {
             mutableStateOf<FlagPalette?>(null)
         }
+        val trackingEngine = remember {
+            FlagTrackingEngine()
+        }
+        val timingRecords = remember {
+            mutableStateListOf<TimingRecord>()
+        }
+        var trackingStatus by remember {
+            mutableStateOf(TrackingStatus.READY)
+        }
+        var currentElapsedMs by remember {
+            mutableStateOf(0L)
+        }
 
         var startPalette by remember {
             mutableStateOf<FlagPalette?>(null)
@@ -180,10 +206,81 @@ class MainActivity : ComponentActivity() {
         }
 
         val frameAnalyzer = remember {
-            GateColorAnalyzer { leftRgb, rightRgb ->
+            GateColorAnalyzer { leftRgb, rightRgb, timestampNanos, visibleGates ->
                 runOnUiThread {
                     latestSample = FlagPalette(leftRgb, rightRgb)
+                    if (trackingStatus == TrackingStatus.TRACKING) {
+                        val event = trackingEngine.onFrame(
+                            timestampNanos,
+                            visibleGates
+                        )
+                        if (event != null) {
+                            currentElapsedMs = event.elapsedMs
+                            when (event.gateId.type) {
+                                GateType.START -> Unit
+                                GateType.LAP -> {
+                                    val lapIndex = lapPoints.indexOfFirst {
+                                        it.id == event.gateId.lapId
+                                    }
+                                    val lapNumber = if (lapIndex >= 0) {
+                                        lapIndex + 1
+                                    } else {
+                                        timingRecords.size + 1
+                                    }
+                                    timingRecords.add(
+                                        TimingRecord(
+                                            label = "Lap $lapNumber",
+                                            splitMs = event.splitMs,
+                                            elapsedMs = event.elapsedMs
+                                        )
+                                    )
+                                }
+                                GateType.FINISH -> {
+                                    timingRecords.add(
+                                        TimingRecord(
+                                            label = "Finish",
+                                            splitMs = event.splitMs,
+                                            elapsedMs = event.elapsedMs
+                                        )
+                                    )
+                                    trackingStatus = TrackingStatus.ENDED
+                                }
+                            }
+                        }
+                    }
                 }
+            }
+        }
+
+        val detectionTargets = buildList {
+            startPalette?.let {
+                add(FlagDetectionTarget(GateId(GateType.START), it))
+            }
+            lapPoints.forEach { lap ->
+                lap.palette?.let {
+                    add(
+                        FlagDetectionTarget(
+                            GateId(GateType.LAP, lap.id),
+                            it
+                        )
+                    )
+                }
+            }
+            finishPalette?.let {
+                add(FlagDetectionTarget(GateId(GateType.FINISH), it))
+            }
+        }
+
+        LaunchedEffect(trackingStatus) {
+            if (trackingStatus == TrackingStatus.TRACKING) {
+                while (trackingEngine.isTracking) {
+                    currentElapsedMs = trackingEngine.elapsedAt(
+                        SystemClock.elapsedRealtimeNanos()
+                    )
+                    delay(50)
+                }
+            } else {
+                frameAnalyzer.setDetectionTargets(emptyList())
             }
         }
 
@@ -249,6 +346,10 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        val flagsCalibrated = startPalette != null &&
+            finishPalette != null &&
+            lapPoints.all { it.palette != null }
+
         Box(modifier = Modifier.fillMaxSize()) {
             if (calibrationTarget == null) {
                 MainControls(
@@ -256,7 +357,15 @@ class MainActivity : ComponentActivity() {
                     finishCalibrated = finishPalette != null,
                     segmentLengthMeters = segmentLengthMeters,
                     lapCount = lapPoints.size,
+                    completedLapCount = timingRecords.count {
+                        it.label.startsWith("Lap ")
+                    },
                     useTwoFlags = useTwoFlags,
+                    trackingStatus = trackingStatus,
+                    currentTime = formatTime(currentElapsedMs),
+                    timingRecords = timingRecords,
+                    canStartTracking = flagsCalibrated,
+                    controlsEnabled = trackingStatus != TrackingStatus.TRACKING,
                     onCalibrateStart = {
                         latestSample = null
                         calibrationTarget = CalibrationTarget("START")
@@ -274,7 +383,21 @@ class MainActivity : ComponentActivity() {
                         showSegmentDialog = true
                     },
                     onToggleFlagMode = {
-                        useTwoFlags = !useTwoFlags
+                        if (trackingStatus != TrackingStatus.TRACKING) {
+                            useTwoFlags = !useTwoFlags
+                        }
+                    },
+                    onStartTracking = {
+                        if (!useTwoFlags &&
+                            flagsCalibrated &&
+                            trackingStatus != TrackingStatus.TRACKING
+                        ) {
+                            timingRecords.clear()
+                            currentElapsedMs = 0L
+                            frameAnalyzer.setDetectionTargets(detectionTargets)
+                            trackingEngine.start(detectionTargets.map { it.id })
+                            trackingStatus = TrackingStatus.TRACKING
+                        }
                     }
                 )
             } else {
@@ -478,12 +601,19 @@ class MainActivity : ComponentActivity() {
         finishCalibrated: Boolean,
         segmentLengthMeters: Double?,
         lapCount: Int,
+        completedLapCount: Int,
         useTwoFlags: Boolean,
+        trackingStatus: TrackingStatus,
+        currentTime: String,
+        timingRecords: List<TimingRecord>,
+        canStartTracking: Boolean,
+        controlsEnabled: Boolean,
         onCalibrateStart: () -> Unit,
         onCalibrateFinish: () -> Unit,
         onOpenLaps: () -> Unit,
         onSegmentLength: () -> Unit,
-        onToggleFlagMode: () -> Unit
+        onToggleFlagMode: () -> Unit,
+        onStartTracking: () -> Unit
     ) {
         Column(
             modifier = Modifier
@@ -517,12 +647,14 @@ class MainActivity : ComponentActivity() {
                         text = "START",
                         calibrated = startCalibrated,
                         modifier = Modifier.weight(1f),
+                        enabled = controlsEnabled,
                         onClick = onCalibrateStart
                     )
                     StatusButton(
                         text = "FINISH",
                         calibrated = finishCalibrated,
                         modifier = Modifier.weight(1f),
+                        enabled = controlsEnabled,
                         onClick = onCalibrateFinish
                     )
                 }
@@ -536,16 +668,19 @@ class MainActivity : ComponentActivity() {
                             "${formatMeters(it)} m"
                         } ?: "SEGMENT LENGTH",
                         modifier = Modifier.weight(1f),
+                        enabled = controlsEnabled,
                         onClick = onSegmentLength
                     )
                     NeutralButton(
                         text = "LAP DISTANCES ($lapCount)",
                         modifier = Modifier.weight(1f),
+                        enabled = controlsEnabled,
                         onClick = onOpenLaps
                     )
                     NeutralButton(
                         text = if (useTwoFlags) "2 FLAG MODE" else "1 FLAG MODE",
                         modifier = Modifier.weight(1f),
+                        enabled = controlsEnabled,
                         onClick = onToggleFlagMode
                     )
                 }
@@ -563,26 +698,98 @@ class MainActivity : ComponentActivity() {
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = "--:--.---",
+                    text = currentTime,
                     color = Color.White,
                     fontSize = 38.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Laps: --  |  Segment: --",
+                    text = "Laps: $completedLapCount  |  Segment: " +
+                        (segmentLengthMeters?.let { "${formatMeters(it)} m" } ?: "--"),
                     color = Color.LightGray,
                     fontSize = 14.sp
                 )
+                if (timingRecords.isNotEmpty()) {
+                    Text(
+                        text = "SPLIT TIMES",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                    TimingPlot(timingRecords)
+                    timingRecords.takeLast(3).forEach { record ->
+                        Text(
+                            text = "${record.label}: ${formatTime(record.splitMs)} " +
+                                "(total ${formatTime(record.elapsedMs)})",
+                            color = Color.LightGray,
+                            fontSize = 12.sp,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
                 Button(
-                    onClick = { },
+                    onClick = onStartTracking,
+                    enabled = trackingStatus != TrackingStatus.TRACKING &&
+                        (canStartTracking || useTwoFlags),
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color(0xFFB71C1C),
                         contentColor = Color.White
                     )
                 ) {
-                    Text("START TRACKING", fontWeight = FontWeight.Bold)
+                    Text(trackingStatus.buttonLabel, fontWeight = FontWeight.Bold)
                 }
+            }
+        }
+    }
+
+    @Composable
+    private fun TimingPlot(records: List<TimingRecord>) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(80.dp)
+        ) {
+            val inset = 8.dp.toPx()
+            val plotWidth = (size.width - 2 * inset).coerceAtLeast(1f)
+            val plotHeight = (size.height - 2 * inset).coerceAtLeast(1f)
+            val maxSplit = (records.maxOfOrNull { it.splitMs } ?: 1L)
+                .coerceAtLeast(1L)
+                .toFloat()
+            val points = records.mapIndexed { index, record ->
+                val x = if (records.size == 1) {
+                    inset + plotWidth / 2f
+                } else {
+                    inset + plotWidth * index / (records.size - 1)
+                }
+                val y = inset + plotHeight *
+                    (1f - record.splitMs.toFloat() / maxSplit)
+                Offset(x, y)
+            }
+
+            drawLine(
+                color = Color.LightGray.copy(alpha = 0.6f),
+                start = Offset(inset, size.height - inset),
+                end = Offset(size.width - inset, size.height - inset),
+                strokeWidth = 1.dp.toPx()
+            )
+            if (points.size > 1) {
+                val path = Path().apply {
+                    moveTo(points.first().x, points.first().y)
+                    points.drop(1).forEach { lineTo(it.x, it.y) }
+                }
+                drawPath(
+                    path = path,
+                    color = Color(0xFF80CBC4),
+                    style = Stroke(width = 2.dp.toPx())
+                )
+            }
+            points.forEach { point ->
+                drawCircle(
+                    color = Color(0xFFFFC107),
+                    radius = 4.dp.toPx(),
+                    center = point
+                )
             }
         }
     }
@@ -698,11 +905,13 @@ class MainActivity : ComponentActivity() {
         text: String,
         calibrated: Boolean,
         modifier: Modifier,
+        enabled: Boolean = true,
         onClick: () -> Unit
     ) {
         Button(
             onClick = onClick,
             modifier = modifier,
+            enabled = enabled,
             colors = ButtonDefaults.buttonColors(
                 containerColor = if (calibrated) {
                     Color(0xFF2E7D32)
@@ -726,11 +935,13 @@ class MainActivity : ComponentActivity() {
     private fun NeutralButton(
         text: String,
         modifier: Modifier,
+        enabled: Boolean = true,
         onClick: () -> Unit
     ) {
         Button(
             onClick = onClick,
             modifier = modifier,
+            enabled = enabled,
             colors = ButtonDefaults.buttonColors(
                 containerColor = Color(0xFF263238),
                 contentColor = Color.White
@@ -759,6 +970,13 @@ class MainActivity : ComponentActivity() {
         } else {
             meters.toString()
         }
+    }
+
+    private fun formatTime(milliseconds: Long): String {
+        val minutes = milliseconds / 60_000
+        val seconds = milliseconds / 1_000 % 60
+        val millis = milliseconds % 1_000
+        return "%02d:%02d.%03d".format(minutes, seconds, millis)
     }
 
     override fun onDestroy() {
