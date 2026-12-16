@@ -36,6 +36,13 @@ internal object FlagCalibrationRoi {
     const val centerGap = 0.02f
 }
 
+internal object FlagDetectionRoi {
+    const val left = 1f / 3f
+    const val right = 2f / 3f
+    const val top = 1f / 3f
+    const val bottom = 2f / 3f
+}
+
 internal data class TrackingEvent(
     val gateId: GateId,
     val elapsedMs: Long,

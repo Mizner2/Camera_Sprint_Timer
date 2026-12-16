@@ -49,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -364,6 +365,23 @@ class MainActivity : ComponentActivity() {
             lapPoints.all { it.palette != null }
 
         Box(modifier = Modifier.fillMaxSize()) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawRect(
+                    color = Color.Red,
+                    topLeft = Offset(
+                        x = size.width * FlagDetectionRoi.left,
+                        y = size.height * FlagDetectionRoi.top
+                    ),
+                    size = Size(
+                        width = size.width *
+                            (FlagDetectionRoi.right - FlagDetectionRoi.left),
+                        height = size.height *
+                            (FlagDetectionRoi.bottom - FlagDetectionRoi.top)
+                    ),
+                    style = Stroke(width = 2.dp.toPx())
+                )
+            }
+
             if (trackingStatus == TrackingStatus.TRACKING &&
                 detectedBoundaryLines.isNotEmpty()
             ) {

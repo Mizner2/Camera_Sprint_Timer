@@ -4,8 +4,8 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 
 /**
- * Samples calibration colors and scans a centered preview band for calibrated
- * two-color gradients at multiple pixel widths.
+ * Samples calibration colors and scans the centered detection area for
+ * calibrated two-color gradients at multiple pixel widths.
  */
 internal class GateColorAnalyzer(
     private val onFrameAnalyzed: (
@@ -18,7 +18,6 @@ internal class GateColorAnalyzer(
 ) : ImageAnalysis.Analyzer {
 
     private val gradientOffsetsPixels = intArrayOf(1, 2, 3, 5, 8, 11)
-    private val horizontalScanHalfWidthFraction = 0.25f
     private val minimumBoundaryLengthPixels = 20
     private val minimumColorBrightness = 45
     private val lowLightColorToleranceSquared = 100 * 100
@@ -105,16 +104,14 @@ internal class GateColorAnalyzer(
         var longestRunEnd = 0f
         var longestRunX = 0f
         var longestRunLength = 0
-        val roiStartY = (FlagCalibrationRoi.top * displayHeight).toInt()
-        val roiEndY = (FlagCalibrationRoi.bottom * displayHeight).toInt()
+        val roiStartY = (FlagDetectionRoi.top * displayHeight).toInt()
+        val roiEndY = (FlagDetectionRoi.bottom * displayHeight).toInt()
         val scanMarginPixels = gradientOffsetsPixels.last()
         val scanStartXPixel = (
-            (FlagCalibrationRoi.centerX - horizontalScanHalfWidthFraction) *
-                displayWidth
+            FlagDetectionRoi.left * displayWidth
             ).toInt().coerceAtLeast(scanMarginPixels)
         val scanEndXPixel = (
-            (FlagCalibrationRoi.centerX + horizontalScanHalfWidthFraction) *
-                displayWidth
+            FlagDetectionRoi.right * displayWidth
             ).toInt().coerceAtMost(displayWidth - scanMarginPixels - 1)
         if (scanStartXPixel > scanEndXPixel) return null
         val horizontalScanStepPixels =
