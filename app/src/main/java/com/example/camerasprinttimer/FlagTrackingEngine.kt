@@ -29,7 +29,7 @@ internal data class TrackingEvent(
 
 internal class FlagTrackingEngine {
 
-    private val reappearanceWindowNanos = 100_000_000L
+    private val reappearanceWindowNanos = 200_000_000L
     private var gateIds: List<GateId> = emptyList()
     private val lastVisible = mutableMapOf<GateId, Boolean>()
     private val missingSinceNanos = mutableMapOf<GateId, Long>()
@@ -101,6 +101,11 @@ internal class FlagTrackingEngine {
         }
 
         return TrackingEvent(eventGate, elapsedMs, splitMs)
+    }
+
+    fun stop(timestampNanos: Long) {
+        elapsedMs = elapsedAt(timestampNanos)
+        isTracking = false
     }
 
     fun elapsedAt(timestampNanos: Long): Long {

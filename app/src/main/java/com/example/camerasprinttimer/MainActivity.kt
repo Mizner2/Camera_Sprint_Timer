@@ -166,6 +166,9 @@ class MainActivity : ComponentActivity() {
         var currentElapsedMs by remember {
             mutableStateOf(0L)
         }
+        var detectedGateIds by remember {
+            mutableStateOf<Set<GateId>>(emptySet())
+        }
 
         var startPalette by remember {
             mutableStateOf<FlagPalette?>(null)
@@ -210,6 +213,9 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread {
                     latestSample = FlagPalette(leftRgb, rightRgb)
                     if (trackingStatus == TrackingStatus.TRACKING) {
+                        if (detectedGateIds != visibleGates) {
+                            detectedGateIds = visibleGates
+                        }
                         val event = trackingEngine.onFrame(
                             timestampNanos,
                             visibleGates
@@ -349,6 +355,23 @@ class MainActivity : ComponentActivity() {
         val flagsCalibrated = startPalette != null &&
             finishPalette != null &&
             lapPoints.all { it.palette != null }
+        val detectedFlagsText = detectionTargets
+            .filter { it.id in detectedGateIds }
+            .map { target ->
+                when (target.id.type) {
+                    GateType.START -> "Start"
+                    GateType.FINISH -> "Finish"
+                    GateType.LAP -> {
+                        val lapIndex = lapPoints.indexOfFirst {
+                            it.id == target.id.lapId
+                        }
+                        "Lap ${if (lapIndex >= 0) lapIndex + 1 else "?"}"
+                    }
+                }
+            }
+            .distinct()
+            .joinToString(", ")
+            .ifEmpty { "No flag detected" }
 
         Box(modifier = Modifier.fillMaxSize()) {
             if (calibrationTarget == null) {
@@ -362,6 +385,7 @@ class MainActivity : ComponentActivity() {
                     },
                     useTwoFlags = useTwoFlags,
                     trackingStatus = trackingStatus,
+                    detectorStatus = detectedFlagsText,
                     currentTime = formatTime(currentElapsedMs),
                     timingRecords = timingRecords,
                     canStartTracking = flagsCalibrated,
@@ -394,9 +418,18 @@ class MainActivity : ComponentActivity() {
                         ) {
                             timingRecords.clear()
                             currentElapsedMs = 0L
+                            detectedGateIds = emptySet()
                             frameAnalyzer.setDetectionTargets(detectionTargets)
                             trackingEngine.start(detectionTargets.map { it.id })
                             trackingStatus = TrackingStatus.TRACKING
+                        }
+                    },
+                    onEndTracking = {
+                        if (trackingStatus == TrackingStatus.TRACKING) {
+                            trackingEngine.stop(SystemClock.elapsedRealtimeNanos())
+                            currentElapsedMs = trackingEngine.elapsedMs
+                            detectedGateIds = emptySet()
+                            trackingStatus = TrackingStatus.ENDED
                         }
                     }
                 )
@@ -604,6 +637,7 @@ class MainActivity : ComponentActivity() {
         completedLapCount: Int,
         useTwoFlags: Boolean,
         trackingStatus: TrackingStatus,
+        detectorStatus: String,
         currentTime: String,
         timingRecords: List<TimingRecord>,
         canStartTracking: Boolean,
@@ -613,7 +647,8 @@ class MainActivity : ComponentActivity() {
         onOpenLaps: () -> Unit,
         onSegmentLength: () -> Unit,
         onToggleFlagMode: () -> Unit,
-        onStartTracking: () -> Unit
+        onStartTracking: () -> Unit,
+        onEndTracking: () -> Unit
     ) {
         Column(
             modifier = Modifier
@@ -638,6 +673,17 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxWidth(),
                     textAlign = TextAlign.Center
                 )
+
+                if (trackingStatus == TrackingStatus.TRACKING) {
+                    OutlinedTextField(
+                        value = detectorStatus,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Live flag detector") },
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 2
+                    )
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -738,6 +784,18 @@ class MainActivity : ComponentActivity() {
                     )
                 ) {
                     Text(trackingStatus.buttonLabel, fontWeight = FontWeight.Bold)
+                }
+                if (trackingStatus == TrackingStatus.TRACKING) {
+                    Button(
+                        onClick = onEndTracking,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF455A64),
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Text("END TRACKING", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }

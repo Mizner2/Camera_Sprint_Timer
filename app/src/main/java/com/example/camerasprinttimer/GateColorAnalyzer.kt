@@ -4,8 +4,8 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 
 /**
- * Samples calibration colors and matches the centered, two-color flag gradient.
- * The center of the flag should line up with the red guide in the calibration UI.
+ * Samples calibration colors and scans the centered vertical line for calibrated
+ * two-color gradients at multiple pixel widths.
  */
 internal class GateColorAnalyzer(
     private val onFrameAnalyzed: (
@@ -15,6 +15,8 @@ internal class GateColorAnalyzer(
         visibleGates: Set<GateId>
     ) -> Unit
 ) : ImageAnalysis.Analyzer {
+
+    private val gradientOffsetsPixels = intArrayOf(1, 2, 3, 5, 8, 11)
 
     @Volatile
     private var detectionTargets: List<FlagDetectionTarget> = emptyList()
@@ -49,8 +51,6 @@ internal class GateColorAnalyzer(
                 .filter { target ->
                     matchesPalette(
                         image = image,
-                        leftRgb = leftRgb,
-                        rightRgb = rightRgb,
                         palette = target.palette
                     )
                 }
@@ -70,17 +70,8 @@ internal class GateColorAnalyzer(
 
     private fun matchesPalette(
         image: ImageProxy,
-        leftRgb: Int,
-        rightRgb: Int,
         palette: FlagPalette
     ): Boolean {
-        val colorToleranceSquared = 90 * 90
-        if (colorDistanceSquared(leftRgb, palette.leftRgb) > colorToleranceSquared ||
-            colorDistanceSquared(rightRgb, palette.rightRgb) > colorToleranceSquared
-        ) {
-            return false
-        }
-
         val expected = colorDifference(palette.leftRgb, palette.rightRgb)
         val expectedMagnitudeSquared =
             expected.red * expected.red +
@@ -97,56 +88,74 @@ internal class GateColorAnalyzer(
         val yStart = yBuffer.position()
         val uStart = uBuffer.position()
         val vStart = vBuffer.position()
-        val displayWidth = if (image.imageInfo.rotationDegrees % 180 == 0) {
-            image.width
-        } else {
-            image.height
-        }
-        // Use the 11-pixel-wide 1, 0, -1 response along the center boundary.
-        val edgeOffset = 5f / displayWidth
-        var matchingRows = 0
+        val isRotated = image.imageInfo.rotationDegrees % 180 != 0
+        val displayWidth = if (isRotated) image.height else image.width
+        val displayHeight = if (isRotated) image.width else image.height
+        val verticalStep = (displayHeight / 320).coerceAtLeast(1)
+        val colorToleranceSquared = 145 * 145
+        var consecutiveMatchingRows = 0
 
-        for (row in 0 until 11) {
-            val displayY = 0.25f + 0.5f * (row + 0.5f) / 11f
-            val leftPoint = displayToImageCoordinates(
-                0.5f - edgeOffset,
-                displayY,
-                image.imageInfo.rotationDegrees
-            )
-            val rightPoint = displayToImageCoordinates(
-                0.5f + edgeOffset,
-                displayY,
-                image.imageInfo.rotationDegrees
-            )
-            val leftEdgeRgb = pixelRgb(
-                image,
-                leftPoint.first,
-                leftPoint.second,
-                yBuffer,
-                uBuffer,
-                vBuffer,
-                yStart,
-                uStart,
-                vStart
-            )
-            val rightEdgeRgb = pixelRgb(
-                image,
-                rightPoint.first,
-                rightPoint.second,
-                yBuffer,
-                uBuffer,
-                vBuffer,
-                yStart,
-                uStart,
-                vStart
-            )
-            val response = colorDifference(leftEdgeRgb, rightEdgeRgb)
-            if (gradientMatches(response, expected)) {
-                matchingRows++
+        for (displayY in (displayHeight / 10)..(displayHeight * 9 / 10) step verticalStep) {
+            val yFraction = (displayY + 0.5f) / displayHeight
+            var rowMatches = false
+
+            for (offsetPixels in gradientOffsetsPixels) {
+                val edgeOffset = offsetPixels.toFloat() / displayWidth
+                val leftPoint = displayToImageCoordinates(
+                    0.5f - edgeOffset,
+                    yFraction,
+                    image.imageInfo.rotationDegrees
+                )
+                val rightPoint = displayToImageCoordinates(
+                    0.5f + edgeOffset,
+                    yFraction,
+                    image.imageInfo.rotationDegrees
+                )
+                val leftEdgeRgb = pixelRgb(
+                    image,
+                    leftPoint.first,
+                    leftPoint.second,
+                    yBuffer,
+                    uBuffer,
+                    vBuffer,
+                    yStart,
+                    uStart,
+                    vStart
+                )
+                val rightEdgeRgb = pixelRgb(
+                    image,
+                    rightPoint.first,
+                    rightPoint.second,
+                    yBuffer,
+                    uBuffer,
+                    vBuffer,
+                    yStart,
+                    uStart,
+                    vStart
+                )
+
+                if (colorDistanceSquared(leftEdgeRgb, palette.leftRgb) <=
+                    colorToleranceSquared &&
+                    colorDistanceSquared(rightEdgeRgb, palette.rightRgb) <=
+                    colorToleranceSquared &&
+                    gradientMatches(
+                        colorDifference(leftEdgeRgb, rightEdgeRgb),
+                        expected
+                    )
+                ) {
+                    rowMatches = true
+                    break
+                }
             }
-        }
 
-        return matchingRows >= 6
+            consecutiveMatchingRows = if (rowMatches) {
+                consecutiveMatchingRows + 1
+            } else {
+                0
+            }
+            if (consecutiveMatchingRows >= 2) return true
+        }
+        return false
     }
 
     private fun pixelRgb(
@@ -221,7 +230,7 @@ internal class GateColorAnalyzer(
             response.red * response.red +
                 response.green * response.green +
                 response.blue * response.blue
-        if (dotProduct <= 0 || responseMagnitudeSquared < 25 * 25) return false
+        if (dotProduct <= 0 || responseMagnitudeSquared < 12 * 12) return false
 
         val alignmentSquared = dotProduct.toDouble() * dotProduct /
             (responseMagnitudeSquared.toDouble() *
