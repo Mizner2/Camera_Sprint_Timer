@@ -28,31 +28,48 @@ internal class GateColorAnalyzer(
     @Volatile
     private var detectionTargets: List<FlagDetectionTarget> = emptyList()
 
+    @Volatile
+    private var calibrationSamplingEnabled = false
+
     fun setDetectionTargets(targets: List<FlagDetectionTarget>) {
         detectionTargets = targets
+    }
+
+    fun setCalibrationSamplingEnabled(enabled: Boolean) {
+        calibrationSamplingEnabled = enabled
     }
 
     override fun analyze(image: ImageProxy) {
         try {
             if (image.planes.size < 3) return
 
-            val leftRgb = averageRegionRgb(
-                image = image,
-                left = FlagCalibrationRoi.left,
-                right = FlagCalibrationRoi.centerX - FlagCalibrationRoi.centerGap,
-                top = FlagCalibrationRoi.top,
-                bottom = FlagCalibrationRoi.bottom
-            )
-
-            val rightRgb = averageRegionRgb(
-                image = image,
-                left = FlagCalibrationRoi.centerX + FlagCalibrationRoi.centerGap,
-                right = FlagCalibrationRoi.right,
-                top = FlagCalibrationRoi.top,
-                bottom = FlagCalibrationRoi.bottom
-            )
-
             val targets = detectionTargets
+            val shouldSampleCalibration = calibrationSamplingEnabled
+            if (targets.isEmpty() && !shouldSampleCalibration) return
+
+            val leftRgb = if (shouldSampleCalibration) {
+                averageRegionRgb(
+                    image = image,
+                    left = FlagCalibrationRoi.left,
+                    right = FlagCalibrationRoi.centerX - FlagCalibrationRoi.centerGap,
+                    top = FlagCalibrationRoi.top,
+                    bottom = FlagCalibrationRoi.bottom
+                )
+            } else {
+                0
+            }
+            val rightRgb = if (shouldSampleCalibration) {
+                averageRegionRgb(
+                    image = image,
+                    left = FlagCalibrationRoi.centerX + FlagCalibrationRoi.centerGap,
+                    right = FlagCalibrationRoi.right,
+                    top = FlagCalibrationRoi.top,
+                    bottom = FlagCalibrationRoi.bottom
+                )
+            } else {
+                0
+            }
+
             val boundaryLines = buildMap {
                 targets.forEach { target ->
                     detectBoundary(image, target.palette)?.let { boundary ->
@@ -96,7 +113,7 @@ internal class GateColorAnalyzer(
         val isRotated = image.imageInfo.rotationDegrees % 180 != 0
         val displayWidth = if (isRotated) image.height else image.width
         val displayHeight = if (isRotated) image.width else image.height
-        val verticalStep = (displayHeight / 480).coerceAtLeast(1)
+        val verticalStep = (displayHeight / 240).coerceAtLeast(1)
         var consecutiveMatchingRows = 0
         var currentRunStart = 0f
         var currentRunEnd = 0f
@@ -115,7 +132,7 @@ internal class GateColorAnalyzer(
             ).toInt().coerceAtMost(displayWidth - scanMarginPixels - 1)
         if (scanStartXPixel > scanEndXPixel) return null
         val horizontalScanStepPixels =
-            (displayWidth / 48).coerceIn(1, gradientOffsetsPixels.last() * 2)
+            (displayWidth / 32).coerceIn(1, gradientOffsetsPixels.last() * 2)
         val scanCenterPixels = (
             scanStartXPixel..scanEndXPixel step horizontalScanStepPixels
         ).toMutableList()
@@ -126,20 +143,11 @@ internal class GateColorAnalyzer(
         fun matchesBoundaryAt(scanCenterX: Float, yFraction: Float): Boolean {
             for (offsetPixels in gradientOffsetsPixels) {
                 val edgeOffset = offsetPixels.toFloat() / displayWidth
-                val leftPoint = displayToImageCoordinates(
-                    scanCenterX - edgeOffset,
-                    yFraction,
-                    image.imageInfo.rotationDegrees
-                )
-                val rightPoint = displayToImageCoordinates(
-                    scanCenterX + edgeOffset,
-                    yFraction,
-                    image.imageInfo.rotationDegrees
-                )
                 val leftEdgeRgb = pixelRgb(
                     image,
-                    leftPoint.first,
-                    leftPoint.second,
+                    scanCenterX - edgeOffset,
+                    yFraction,
+                    image.imageInfo.rotationDegrees,
                     yBuffer,
                     uBuffer,
                     vBuffer,
@@ -149,8 +157,9 @@ internal class GateColorAnalyzer(
                 )
                 val rightEdgeRgb = pixelRgb(
                     image,
-                    rightPoint.first,
-                    rightPoint.second,
+                    scanCenterX + edgeOffset,
+                    yFraction,
+                    image.imageInfo.rotationDegrees,
                     yBuffer,
                     uBuffer,
                     vBuffer,
@@ -161,10 +170,7 @@ internal class GateColorAnalyzer(
 
                 if (colorMatchesUnderLighting(leftEdgeRgb, palette.leftRgb) &&
                     colorMatchesUnderLighting(rightEdgeRgb, palette.rightRgb) &&
-                    gradientMatches(
-                        colorDifference(leftEdgeRgb, rightEdgeRgb),
-                        expected
-                    )
+                    gradientMatches(leftEdgeRgb, rightEdgeRgb, expected)
                 ) {
                     return true
                 }
@@ -201,7 +207,12 @@ internal class GateColorAnalyzer(
             }
         }
 
-        val longestRunPixels = longestRunLength * verticalStep
+        val longestRunPixels = if (longestRunLength == 0) {
+            0
+        } else {
+            ((longestRunEnd - longestRunStart) * displayHeight).toInt() +
+                verticalStep
+        }
         val maximumBoundaryLengthPixels = displayHeight / 4
         return if (
             longestRunPixels in
@@ -219,8 +230,9 @@ internal class GateColorAnalyzer(
 
     private fun pixelRgb(
         image: ImageProxy,
-        xFraction: Float,
-        yFraction: Float,
+        displayXFraction: Float,
+        displayYFraction: Float,
+        rotationDegrees: Int,
         yBuffer: java.nio.ByteBuffer,
         uBuffer: java.nio.ByteBuffer,
         vBuffer: java.nio.ByteBuffer,
@@ -228,11 +240,32 @@ internal class GateColorAnalyzer(
         uStart: Int,
         vStart: Int
     ): Int {
-        val x = (xFraction * image.width).toInt().coerceIn(0, image.width - 1)
-        val y = (yFraction * image.height).toInt().coerceIn(0, image.height - 1)
-        val yIndex = yStart + y * image.planes[0].rowStride + x * image.planes[0].pixelStride
-        val uvX = x / 2
-        val uvY = y / 2
+        val x: Int
+        val y: Int
+        when (rotationDegrees % 360) {
+            90 -> {
+                x = (displayYFraction * image.width).toInt()
+                y = ((1f - displayXFraction) * image.height).toInt()
+            }
+            180 -> {
+                x = ((1f - displayXFraction) * image.width).toInt()
+                y = ((1f - displayYFraction) * image.height).toInt()
+            }
+            270 -> {
+                x = ((1f - displayYFraction) * image.width).toInt()
+                y = (displayXFraction * image.height).toInt()
+            }
+            else -> {
+                x = (displayXFraction * image.width).toInt()
+                y = (displayYFraction * image.height).toInt()
+            }
+        }
+        val pixelX = x.coerceIn(0, image.width - 1)
+        val pixelY = y.coerceIn(0, image.height - 1)
+        val yIndex = yStart + pixelY * image.planes[0].rowStride +
+            pixelX * image.planes[0].pixelStride
+        val uvX = pixelX / 2
+        val uvY = pixelY / 2
         val uIndex = uStart + uvY * image.planes[1].rowStride +
             uvX * image.planes[1].pixelStride
         val vIndex = vStart + uvY * image.planes[2].rowStride +
@@ -272,10 +305,10 @@ internal class GateColorAnalyzer(
     }
 
     private fun colorDistanceSquared(first: Int, second: Int): Int {
-        val difference = colorDifference(first, second)
-        return difference.red * difference.red +
-            difference.green * difference.green +
-            difference.blue * difference.blue
+        val red = ((first shr 16) and 0xFF) - ((second shr 16) and 0xFF)
+        val green = ((first shr 8) and 0xFF) - ((second shr 8) and 0xFF)
+        val blue = (first and 0xFF) - (second and 0xFF)
+        return red * red + green * green + blue * blue
     }
 
     private fun colorMatchesUnderLighting(pixel: Int, reference: Int): Boolean {
@@ -325,16 +358,18 @@ internal class GateColorAnalyzer(
     }
 
     private fun gradientMatches(
-        response: RgbDifference,
+        first: Int,
+        second: Int,
         expected: RgbDifference
     ): Boolean {
-        val dotProduct = response.red * expected.red +
-            response.green * expected.green +
-            response.blue * expected.blue
+        val red = ((first shr 16) and 0xFF) - ((second shr 16) and 0xFF)
+        val green = ((first shr 8) and 0xFF) - ((second shr 8) and 0xFF)
+        val blue = (first and 0xFF) - (second and 0xFF)
+        val dotProduct = red * expected.red +
+            green * expected.green +
+            blue * expected.blue
         val responseMagnitudeSquared =
-            response.red * response.red +
-                response.green * response.green +
-                response.blue * response.blue
+            red * red + green * green + blue * blue
         if (dotProduct <= 0 || responseMagnitudeSquared < 12 * 12) return false
 
         val alignmentSquared = dotProduct.toDouble() * dotProduct /

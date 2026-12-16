@@ -9,8 +9,10 @@ inside that square are used. Use a distinct color pair for each timing point.
 In 1 flag mode, start tracking to time flag crossings; a passage is recorded
 when the flag disappears for a frame and reappears within 200 ms. Detection is
 limited to a centered box one-third of the preview width and height, outlined
-in red to help aim the flag. This smaller scan area reduces processing work.
-Color matching compensates for brightness changes, and detected boundary runs
-must be between 20 pixels and one-quarter of the preview height. An End
-Tracking button is available while tracking, and lap and finish splits are
-shown in the timing plot. 2 flag mode is not supported yet.
+in red during tracking to help aim the flag. The detector samples fewer rows
+and columns in this area to reduce processing work, and skips analysis when
+neither tracking nor calibration is active. Color matching compensates for
+brightness changes, and detected boundary runs must be between 20 pixels and
+one-quarter of the preview height. An End Tracking button is available while
+tracking, and lap and finish splits are shown in the timing plot. 2 flag mode
+is not supported yet.

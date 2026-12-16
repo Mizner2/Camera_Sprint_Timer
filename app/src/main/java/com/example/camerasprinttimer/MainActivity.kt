@@ -219,7 +219,9 @@ class MainActivity : ComponentActivity() {
                     visibleGates,
                     boundaryLines ->
                 runOnUiThread {
-                    latestSample = FlagPalette(leftRgb, rightRgb)
+                        if (calibrationTarget != null) {
+                            latestSample = FlagPalette(leftRgb, rightRgb)
+                        }
                     if (trackingStatus == TrackingStatus.TRACKING) {
                         if (detectedBoundaryLines != boundaryLines) {
                             detectedBoundaryLines = boundaryLines
@@ -298,6 +300,12 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        LaunchedEffect(calibrationTarget) {
+            frameAnalyzer.setCalibrationSamplingEnabled(
+                calibrationTarget != null
+            )
+        }
+
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { context ->
@@ -365,21 +373,23 @@ class MainActivity : ComponentActivity() {
             lapPoints.all { it.palette != null }
 
         Box(modifier = Modifier.fillMaxSize()) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                drawRect(
-                    color = Color.Red,
-                    topLeft = Offset(
-                        x = size.width * FlagDetectionRoi.left,
-                        y = size.height * FlagDetectionRoi.top
-                    ),
-                    size = Size(
-                        width = size.width *
-                            (FlagDetectionRoi.right - FlagDetectionRoi.left),
-                        height = size.height *
-                            (FlagDetectionRoi.bottom - FlagDetectionRoi.top)
-                    ),
-                    style = Stroke(width = 2.dp.toPx())
-                )
+            if (trackingStatus == TrackingStatus.TRACKING) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawRect(
+                        color = Color.Red,
+                        topLeft = Offset(
+                            x = size.width * FlagDetectionRoi.left,
+                            y = size.height * FlagDetectionRoi.top
+                        ),
+                        size = Size(
+                            width = size.width *
+                                (FlagDetectionRoi.right - FlagDetectionRoi.left),
+                            height = size.height *
+                                (FlagDetectionRoi.bottom - FlagDetectionRoi.top)
+                        ),
+                        style = Stroke(width = 2.dp.toPx())
+                    )
+                }
             }
 
             if (trackingStatus == TrackingStatus.TRACKING &&
