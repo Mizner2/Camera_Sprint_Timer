@@ -8,7 +8,8 @@ left/right color boundary aligned to the center guide. Only colors sampled
 inside that square are used. Use a distinct color pair for each timing point.
 In 1 flag mode, start tracking to time flag crossings; a passage is recorded
 when the flag disappears for a frame and reappears within 200 ms. The detector
-searches across the camera preview and draws calibrated boundary runs at least
-10 pixels long. An End Tracking button is available while tracking, and lap
-and finish splits are shown in the timing plot. 2 flag mode is not supported
-yet.
+scans the central half of the preview horizontally and compensates for
+brightness changes when comparing calibrated colors. It draws boundary runs
+between 20 pixels and one-quarter of the preview height. An End Tracking
+button is available while tracking, and lap and finish splits are shown in
+the timing plot. 2 flag mode is not supported yet.

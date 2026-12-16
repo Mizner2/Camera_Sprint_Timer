@@ -4,7 +4,7 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 
 /**
- * Samples calibration colors and scans across the preview for calibrated
+ * Samples calibration colors and scans a centered preview band for calibrated
  * two-color gradients at multiple pixel widths.
  */
 internal class GateColorAnalyzer(
@@ -18,7 +18,13 @@ internal class GateColorAnalyzer(
 ) : ImageAnalysis.Analyzer {
 
     private val gradientOffsetsPixels = intArrayOf(1, 2, 3, 5, 8, 11)
-    private val minimumBoundaryLengthPixels = 10
+    private val horizontalScanHalfWidthFraction = 0.25f
+    private val minimumBoundaryLengthPixels = 20
+    private val minimumColorBrightness = 45
+    private val lowLightColorToleranceSquared = 100 * 100
+    private val minimumBrightnessRatio = 0.2f
+    private val maximumBrightnessRatio = 5f
+    private val minimumColorAlignmentSquared = 0.81
 
     @Volatile
     private var detectionTargets: List<FlagDetectionTarget> = emptyList()
@@ -91,8 +97,7 @@ internal class GateColorAnalyzer(
         val isRotated = image.imageInfo.rotationDegrees % 180 != 0
         val displayWidth = if (isRotated) image.height else image.width
         val displayHeight = if (isRotated) image.width else image.height
-        val verticalStep = (displayHeight / 320).coerceAtLeast(1)
-        val colorToleranceSquared = 145 * 145
+        val verticalStep = (displayHeight / 480).coerceAtLeast(1)
         var consecutiveMatchingRows = 0
         var currentRunStart = 0f
         var currentRunEnd = 0f
@@ -102,10 +107,24 @@ internal class GateColorAnalyzer(
         var longestRunLength = 0
         val roiStartY = (FlagCalibrationRoi.top * displayHeight).toInt()
         val roiEndY = (FlagCalibrationRoi.bottom * displayHeight).toInt()
-        val scanStartXPixel = gradientOffsetsPixels.last()
-        val scanEndXPixel = displayWidth - scanStartXPixel - 1
+        val scanMarginPixels = gradientOffsetsPixels.last()
+        val scanStartXPixel = (
+            (FlagCalibrationRoi.centerX - horizontalScanHalfWidthFraction) *
+                displayWidth
+            ).toInt().coerceAtLeast(scanMarginPixels)
+        val scanEndXPixel = (
+            (FlagCalibrationRoi.centerX + horizontalScanHalfWidthFraction) *
+                displayWidth
+            ).toInt().coerceAtMost(displayWidth - scanMarginPixels - 1)
+        if (scanStartXPixel > scanEndXPixel) return null
         val horizontalScanStepPixels =
             (displayWidth / 48).coerceIn(1, gradientOffsetsPixels.last() * 2)
+        val scanCenterPixels = (
+            scanStartXPixel..scanEndXPixel step horizontalScanStepPixels
+        ).toMutableList()
+        if (scanCenterPixels.last() != scanEndXPixel) {
+            scanCenterPixels.add(scanEndXPixel)
+        }
 
         fun matchesBoundaryAt(scanCenterX: Float, yFraction: Float): Boolean {
             for (offsetPixels in gradientOffsetsPixels) {
@@ -143,10 +162,8 @@ internal class GateColorAnalyzer(
                     vStart
                 )
 
-                if (colorDistanceSquared(leftEdgeRgb, palette.leftRgb) <=
-                    colorToleranceSquared &&
-                    colorDistanceSquared(rightEdgeRgb, palette.rightRgb) <=
-                    colorToleranceSquared &&
+                if (colorMatchesUnderLighting(leftEdgeRgb, palette.leftRgb) &&
+                    colorMatchesUnderLighting(rightEdgeRgb, palette.rightRgb) &&
                     gradientMatches(
                         colorDifference(leftEdgeRgb, rightEdgeRgb),
                         expected
@@ -158,9 +175,7 @@ internal class GateColorAnalyzer(
             return false
         }
 
-        for (scanCenterPixel in scanStartXPixel..scanEndXPixel
-            step horizontalScanStepPixels
-        ) {
+        for (scanCenterPixel in scanCenterPixels) {
             val scanCenterX = (scanCenterPixel + 0.5f) / displayWidth
             consecutiveMatchingRows = 0
             for (displayY in roiStartY..roiEndY step verticalStep) {
@@ -189,8 +204,11 @@ internal class GateColorAnalyzer(
             }
         }
 
-        return if (longestRunLength * verticalStep >=
-            minimumBoundaryLengthPixels
+        val longestRunPixels = longestRunLength * verticalStep
+        val maximumBoundaryLengthPixels = displayHeight / 4
+        return if (
+            longestRunPixels in
+                minimumBoundaryLengthPixels..maximumBoundaryLengthPixels
         ) {
             DetectedBoundaryLine(
                 xFraction = longestRunX,
@@ -261,6 +279,52 @@ internal class GateColorAnalyzer(
         return difference.red * difference.red +
             difference.green * difference.green +
             difference.blue * difference.blue
+    }
+
+    private fun colorMatchesUnderLighting(pixel: Int, reference: Int): Boolean {
+        val pixelBrightness = colorBrightness(pixel)
+        val referenceBrightness = colorBrightness(reference)
+        if (pixelBrightness < minimumColorBrightness ||
+            referenceBrightness < minimumColorBrightness
+        ) {
+            return colorDistanceSquared(pixel, reference) <=
+                lowLightColorToleranceSquared
+        }
+
+        val brightnessRatio = pixelBrightness.toFloat() / referenceBrightness
+        if (brightnessRatio !in minimumBrightnessRatio..maximumBrightnessRatio) {
+            return false
+        }
+
+        val redPixel = (pixel shr 16) and 0xFF
+        val greenPixel = (pixel shr 8) and 0xFF
+        val bluePixel = pixel and 0xFF
+        val redReference = (reference shr 16) and 0xFF
+        val greenReference = (reference shr 8) and 0xFF
+        val blueReference = reference and 0xFF
+        val dotProduct =
+            redPixel * redReference +
+                greenPixel * greenReference +
+                bluePixel * blueReference
+        if (dotProduct <= 0) return false
+
+        val pixelMagnitudeSquared =
+            redPixel * redPixel +
+                greenPixel * greenPixel +
+                bluePixel * bluePixel
+        val referenceMagnitudeSquared =
+            redReference * redReference +
+                greenReference * greenReference +
+                blueReference * blueReference
+        val alignmentSquared = dotProduct.toDouble() * dotProduct /
+            (pixelMagnitudeSquared.toDouble() * referenceMagnitudeSquared)
+        return alignmentSquared >= minimumColorAlignmentSquared
+    }
+
+    private fun colorBrightness(color: Int): Int {
+        return ((color shr 16) and 0xFF) +
+            ((color shr 8) and 0xFF) +
+            (color and 0xFF)
     }
 
     private fun gradientMatches(
