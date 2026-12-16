@@ -1,11 +1,10 @@
 package com.example.camerasprinttimer
 
-import android.os.SystemClock
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 
 /**
- * Samples calibration colors and scans the centered vertical line for calibrated
+ * Samples calibration colors and scans across the preview for calibrated
  * two-color gradients at multiple pixel widths.
  */
 internal class GateColorAnalyzer(
@@ -14,17 +13,12 @@ internal class GateColorAnalyzer(
         rightRgb: Int,
         timestampNanos: Long,
         visibleGates: Set<GateId>,
-        boundaryLines: Map<GateId, DetectedBoundaryLine>,
-        analyzerFps: Float
+        boundaryLines: Map<GateId, DetectedBoundaryLine>
     ) -> Unit
 ) : ImageAnalysis.Analyzer {
 
     private val gradientOffsetsPixels = intArrayOf(1, 2, 3, 5, 8, 11)
-    private val horizontalScanOffsetsPixels = intArrayOf(-1, 0, 1)
     private val minimumBoundaryLengthPixels = 10
-    private var fpsWindowStartNanos = 0L
-    private var framesInFpsWindow = 0
-    private var analyzerFps = 0f
 
     @Volatile
     private var detectionTargets: List<FlagDetectionTarget> = emptyList()
@@ -35,7 +29,6 @@ internal class GateColorAnalyzer(
 
     override fun analyze(image: ImageProxy) {
         try {
-            val currentAnalyzerFps = updateAnalyzerFps()
             if (image.planes.size < 3) return
 
             val leftRgb = averageRegionRgb(
@@ -68,31 +61,11 @@ internal class GateColorAnalyzer(
                 rightRgb,
                 image.imageInfo.timestamp,
                 boundaryLines.keys,
-                boundaryLines,
-                currentAnalyzerFps
+                boundaryLines
             )
         } finally {
             image.close()
         }
-    }
-
-    private fun updateAnalyzerFps(): Float {
-        val now = SystemClock.elapsedRealtimeNanos()
-        if (fpsWindowStartNanos == 0L) {
-            fpsWindowStartNanos = now
-            framesInFpsWindow = 1
-            return analyzerFps
-        }
-
-        framesInFpsWindow++
-        val elapsedNanos = now - fpsWindowStartNanos
-        if (elapsedNanos >= 1_000_000_000L) {
-            analyzerFps =
-                framesInFpsWindow * 1_000_000_000f / elapsedNanos.toFloat()
-            fpsWindowStartNanos = now
-            framesInFpsWindow = 0
-        }
-        return analyzerFps
     }
 
     private fun detectBoundary(
@@ -125,93 +98,105 @@ internal class GateColorAnalyzer(
         var currentRunEnd = 0f
         var longestRunStart = 0f
         var longestRunEnd = 0f
+        var longestRunX = 0f
         var longestRunLength = 0
         val roiStartY = (FlagCalibrationRoi.top * displayHeight).toInt()
         val roiEndY = (FlagCalibrationRoi.bottom * displayHeight).toInt()
+        val scanStartXPixel = gradientOffsetsPixels.last()
+        val scanEndXPixel = displayWidth - scanStartXPixel - 1
+        val horizontalScanStepPixels =
+            (displayWidth / 48).coerceIn(1, gradientOffsetsPixels.last() * 2)
 
-        for (displayY in roiStartY..roiEndY step verticalStep) {
-            val yFraction = (displayY + 0.5f) / displayHeight
-            var rowMatches = false
+        fun matchesBoundaryAt(scanCenterX: Float, yFraction: Float): Boolean {
+            for (offsetPixels in gradientOffsetsPixels) {
+                val edgeOffset = offsetPixels.toFloat() / displayWidth
+                val leftPoint = displayToImageCoordinates(
+                    scanCenterX - edgeOffset,
+                    yFraction,
+                    image.imageInfo.rotationDegrees
+                )
+                val rightPoint = displayToImageCoordinates(
+                    scanCenterX + edgeOffset,
+                    yFraction,
+                    image.imageInfo.rotationDegrees
+                )
+                val leftEdgeRgb = pixelRgb(
+                    image,
+                    leftPoint.first,
+                    leftPoint.second,
+                    yBuffer,
+                    uBuffer,
+                    vBuffer,
+                    yStart,
+                    uStart,
+                    vStart
+                )
+                val rightEdgeRgb = pixelRgb(
+                    image,
+                    rightPoint.first,
+                    rightPoint.second,
+                    yBuffer,
+                    uBuffer,
+                    vBuffer,
+                    yStart,
+                    uStart,
+                    vStart
+                )
 
-            for (centerOffsetPixels in horizontalScanOffsetsPixels) {
-                val scanCenterX = FlagCalibrationRoi.centerX +
-                    centerOffsetPixels.toFloat() / displayWidth
-                for (offsetPixels in gradientOffsetsPixels) {
-                    val edgeOffset = offsetPixels.toFloat() / displayWidth
-                    val leftPoint = displayToImageCoordinates(
-                        scanCenterX - edgeOffset,
-                        yFraction,
-                        image.imageInfo.rotationDegrees
+                if (colorDistanceSquared(leftEdgeRgb, palette.leftRgb) <=
+                    colorToleranceSquared &&
+                    colorDistanceSquared(rightEdgeRgb, palette.rightRgb) <=
+                    colorToleranceSquared &&
+                    gradientMatches(
+                        colorDifference(leftEdgeRgb, rightEdgeRgb),
+                        expected
                     )
-                    val rightPoint = displayToImageCoordinates(
-                        scanCenterX + edgeOffset,
-                        yFraction,
-                        image.imageInfo.rotationDegrees
-                    )
-                    val leftEdgeRgb = pixelRgb(
-                        image,
-                        leftPoint.first,
-                        leftPoint.second,
-                        yBuffer,
-                        uBuffer,
-                        vBuffer,
-                        yStart,
-                        uStart,
-                        vStart
-                    )
-                    val rightEdgeRgb = pixelRgb(
-                        image,
-                        rightPoint.first,
-                        rightPoint.second,
-                        yBuffer,
-                        uBuffer,
-                        vBuffer,
-                        yStart,
-                        uStart,
-                        vStart
-                    )
-
-                    if (colorDistanceSquared(leftEdgeRgb, palette.leftRgb) <=
-                        colorToleranceSquared &&
-                        colorDistanceSquared(rightEdgeRgb, palette.rightRgb) <=
-                        colorToleranceSquared &&
-                        gradientMatches(
-                            colorDifference(leftEdgeRgb, rightEdgeRgb),
-                            expected
-                        )
-                    ) {
-                        rowMatches = true
-                        break
-                    }
+                ) {
+                    return true
                 }
-                if (rowMatches) break
             }
-
-            consecutiveMatchingRows = if (rowMatches) {
-                if (consecutiveMatchingRows == 0) {
-                    currentRunStart = yFraction
-                }
-                currentRunEnd = yFraction
-                consecutiveMatchingRows + 1
-            } else {
-                if (consecutiveMatchingRows > longestRunLength) {
-                    longestRunLength = consecutiveMatchingRows
-                    longestRunStart = currentRunStart
-                    longestRunEnd = currentRunEnd
-                }
-                0
-            }
+            return false
         }
-        if (consecutiveMatchingRows > longestRunLength) {
-            longestRunLength = consecutiveMatchingRows
-            longestRunStart = currentRunStart
-            longestRunEnd = currentRunEnd
+
+        for (scanCenterPixel in scanStartXPixel..scanEndXPixel
+            step horizontalScanStepPixels
+        ) {
+            val scanCenterX = (scanCenterPixel + 0.5f) / displayWidth
+            consecutiveMatchingRows = 0
+            for (displayY in roiStartY..roiEndY step verticalStep) {
+                val yFraction = (displayY + 0.5f) / displayHeight
+                if (matchesBoundaryAt(scanCenterX, yFraction)) {
+                    if (consecutiveMatchingRows == 0) {
+                        currentRunStart = yFraction
+                    }
+                    currentRunEnd = yFraction
+                    consecutiveMatchingRows++
+                } else {
+                    if (consecutiveMatchingRows > longestRunLength) {
+                        longestRunLength = consecutiveMatchingRows
+                        longestRunStart = currentRunStart
+                        longestRunEnd = currentRunEnd
+                        longestRunX = scanCenterX
+                    }
+                    consecutiveMatchingRows = 0
+                }
+            }
+            if (consecutiveMatchingRows > longestRunLength) {
+                longestRunLength = consecutiveMatchingRows
+                longestRunStart = currentRunStart
+                longestRunEnd = currentRunEnd
+                longestRunX = scanCenterX
+            }
         }
 
         return if (longestRunLength * verticalStep >=
             minimumBoundaryLengthPixels
         ) {
-            DetectedBoundaryLine(longestRunStart, longestRunEnd)
+            DetectedBoundaryLine(
+                xFraction = longestRunX,
+                startYFraction = longestRunStart,
+                endYFraction = longestRunEnd
+            )
         } else {
             null
         }

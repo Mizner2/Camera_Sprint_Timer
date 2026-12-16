@@ -22,6 +22,7 @@ internal data class FlagDetectionTarget(
 )
 
 internal data class DetectedBoundaryLine(
+    val xFraction: Float,
     val startYFraction: Float,
     val endYFraction: Float
 )

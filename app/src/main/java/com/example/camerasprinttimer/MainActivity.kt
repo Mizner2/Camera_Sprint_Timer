@@ -59,7 +59,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlinx.coroutines.delay
@@ -169,12 +168,6 @@ class MainActivity : ComponentActivity() {
         var currentElapsedMs by remember {
             mutableStateOf(0L)
         }
-        var analyzerFps by remember {
-            mutableStateOf(0f)
-        }
-        var detectedGateIds by remember {
-            mutableStateOf<Set<GateId>>(emptySet())
-        }
         var detectedBoundaryLines by remember {
             mutableStateOf<Map<GateId, DetectedBoundaryLine>>(emptyMap())
         }
@@ -223,17 +216,10 @@ class MainActivity : ComponentActivity() {
                     rightRgb,
                     timestampNanos,
                     visibleGates,
-                    boundaryLines,
-                    processedFps ->
+                    boundaryLines ->
                 runOnUiThread {
                     latestSample = FlagPalette(leftRgb, rightRgb)
                     if (trackingStatus == TrackingStatus.TRACKING) {
-                        if (analyzerFps != processedFps) {
-                            analyzerFps = processedFps
-                        }
-                        if (detectedGateIds != visibleGates) {
-                            detectedGateIds = visibleGates
-                        }
                         if (detectedBoundaryLines != boundaryLines) {
                             detectedBoundaryLines = boundaryLines
                         }
@@ -376,30 +362,6 @@ class MainActivity : ComponentActivity() {
         val flagsCalibrated = startPalette != null &&
             finishPalette != null &&
             lapPoints.all { it.palette != null }
-        val detectedFlagNames = detectionTargets
-            .filter { it.id in detectedGateIds }
-            .map { target ->
-                when (target.id.type) {
-                    GateType.START -> "Start"
-                    GateType.FINISH -> "Finish"
-                    GateType.LAP -> {
-                        val lapIndex = lapPoints.indexOfFirst {
-                            it.id == target.id.lapId
-                        }
-                        "Lap ${if (lapIndex >= 0) lapIndex + 1 else "?"}"
-                    }
-                }
-            }
-            .distinct()
-            .joinToString(", ")
-            .ifEmpty { "No flag detected" }
-        val detectorStatusText = if (detectedFlagNames == "No flag detected") {
-            detectedFlagNames
-        } else {
-            "Detected: $detectedFlagNames"
-        }
-        val detectedFlagsText = "$detectorStatusText\n" +
-            "Analyzer FPS: ${formatFps(analyzerFps)}"
 
         Box(modifier = Modifier.fillMaxSize()) {
             if (trackingStatus == TrackingStatus.TRACKING &&
@@ -415,11 +377,11 @@ class MainActivity : ComponentActivity() {
                         drawLine(
                             color = color,
                             start = Offset(
-                                x = size.width * FlagCalibrationRoi.centerX,
+                                x = size.width * boundary.xFraction,
                                 y = size.height * boundary.startYFraction
                             ),
                             end = Offset(
-                                x = size.width * FlagCalibrationRoi.centerX,
+                                x = size.width * boundary.xFraction,
                                 y = size.height * boundary.endYFraction
                             ),
                             strokeWidth = 3.dp.toPx()
@@ -439,7 +401,6 @@ class MainActivity : ComponentActivity() {
                     },
                     useTwoFlags = useTwoFlags,
                     trackingStatus = trackingStatus,
-                    detectorStatus = detectedFlagsText,
                     currentTime = formatTime(currentElapsedMs),
                     timingRecords = timingRecords,
                     canStartTracking = flagsCalibrated,
@@ -472,7 +433,6 @@ class MainActivity : ComponentActivity() {
                         ) {
                             timingRecords.clear()
                             currentElapsedMs = 0L
-                            detectedGateIds = emptySet()
                             detectedBoundaryLines = emptyMap()
                             frameAnalyzer.setDetectionTargets(detectionTargets)
                             trackingEngine.start(detectionTargets.map { it.id })
@@ -483,7 +443,6 @@ class MainActivity : ComponentActivity() {
                         if (trackingStatus == TrackingStatus.TRACKING) {
                             trackingEngine.stop(SystemClock.elapsedRealtimeNanos())
                             currentElapsedMs = trackingEngine.elapsedMs
-                            detectedGateIds = emptySet()
                             detectedBoundaryLines = emptyMap()
                             trackingStatus = TrackingStatus.ENDED
                         }
@@ -693,7 +652,6 @@ class MainActivity : ComponentActivity() {
         completedLapCount: Int,
         useTwoFlags: Boolean,
         trackingStatus: TrackingStatus,
-        detectorStatus: String,
         currentTime: String,
         timingRecords: List<TimingRecord>,
         canStartTracking: Boolean,
@@ -729,17 +687,6 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxWidth(),
                     textAlign = TextAlign.Center
                 )
-
-                if (trackingStatus == TrackingStatus.TRACKING) {
-                    OutlinedTextField(
-                        value = detectorStatus,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("Live flag detector") },
-                        modifier = Modifier.fillMaxWidth(),
-                        maxLines = 2
-                    )
-                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1091,10 +1038,6 @@ class MainActivity : ComponentActivity() {
         val seconds = milliseconds / 1_000 % 60
         val millis = milliseconds % 1_000
         return "%02d:%02d.%03d".format(minutes, seconds, millis)
-    }
-
-    private fun formatFps(fps: Float): String {
-        return "%.1f".format(Locale.US, fps)
     }
 
     override fun onDestroy() {
