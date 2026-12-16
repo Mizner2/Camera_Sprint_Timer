@@ -7,7 +7,7 @@ import androidx.camera.core.ImageProxy
  * Samples calibration colors and matches the centered, two-color flag gradient.
  * The center of the flag should line up with the red guide in the calibration UI.
  */
-class GateColorAnalyzer(
+internal class GateColorAnalyzer(
     private val onFrameAnalyzed: (
         leftRgb: Int,
         rightRgb: Int,
