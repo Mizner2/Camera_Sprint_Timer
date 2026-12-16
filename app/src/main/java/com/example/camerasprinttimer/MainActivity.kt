@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlinx.coroutines.delay
@@ -168,6 +169,9 @@ class MainActivity : ComponentActivity() {
         var currentElapsedMs by remember {
             mutableStateOf(0L)
         }
+        var analyzerFps by remember {
+            mutableStateOf(0f)
+        }
         var detectedGateIds by remember {
             mutableStateOf<Set<GateId>>(emptySet())
         }
@@ -219,10 +223,14 @@ class MainActivity : ComponentActivity() {
                     rightRgb,
                     timestampNanos,
                     visibleGates,
-                    boundaryLines ->
+                    boundaryLines,
+                    processedFps ->
                 runOnUiThread {
                     latestSample = FlagPalette(leftRgb, rightRgb)
                     if (trackingStatus == TrackingStatus.TRACKING) {
+                        if (analyzerFps != processedFps) {
+                            analyzerFps = processedFps
+                        }
                         if (detectedGateIds != visibleGates) {
                             detectedGateIds = visibleGates
                         }
@@ -368,7 +376,7 @@ class MainActivity : ComponentActivity() {
         val flagsCalibrated = startPalette != null &&
             finishPalette != null &&
             lapPoints.all { it.palette != null }
-        val detectedFlagsText = detectionTargets
+        val detectedFlagNames = detectionTargets
             .filter { it.id in detectedGateIds }
             .map { target ->
                 when (target.id.type) {
@@ -385,6 +393,13 @@ class MainActivity : ComponentActivity() {
             .distinct()
             .joinToString(", ")
             .ifEmpty { "No flag detected" }
+        val detectorStatusText = if (detectedFlagNames == "No flag detected") {
+            detectedFlagNames
+        } else {
+            "Detected: $detectedFlagNames"
+        }
+        val detectedFlagsText = "$detectorStatusText\n" +
+            "Analyzer FPS: ${formatFps(analyzerFps)}"
 
         Box(modifier = Modifier.fillMaxSize()) {
             if (trackingStatus == TrackingStatus.TRACKING &&
@@ -722,7 +737,7 @@ class MainActivity : ComponentActivity() {
                         readOnly = true,
                         label = { Text("Live flag detector") },
                         modifier = Modifier.fillMaxWidth(),
-                        maxLines = 2
+                        maxLines = 3
                     )
                 }
 
@@ -1076,6 +1091,10 @@ class MainActivity : ComponentActivity() {
         val seconds = milliseconds / 1_000 % 60
         val millis = milliseconds % 1_000
         return "%02d:%02d.%03d".format(minutes, seconds, millis)
+    }
+
+    private fun formatFps(fps: Float): String {
+        return "%.1f".format(Locale.US, fps)
     }
 
     override fun onDestroy() {

@@ -1,5 +1,6 @@
 package com.example.camerasprinttimer
 
+import android.os.SystemClock
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 
@@ -13,11 +14,15 @@ internal class GateColorAnalyzer(
         rightRgb: Int,
         timestampNanos: Long,
         visibleGates: Set<GateId>,
-        boundaryLines: Map<GateId, DetectedBoundaryLine>
+        boundaryLines: Map<GateId, DetectedBoundaryLine>,
+        analyzerFps: Float
     ) -> Unit
 ) : ImageAnalysis.Analyzer {
 
     private val gradientOffsetsPixels = intArrayOf(1, 2, 3, 5, 8, 11)
+    private var fpsWindowStartNanos = 0L
+    private var framesInFpsWindow = 0
+    private var analyzerFps = 0f
 
     @Volatile
     private var detectionTargets: List<FlagDetectionTarget> = emptyList()
@@ -28,6 +33,7 @@ internal class GateColorAnalyzer(
 
     override fun analyze(image: ImageProxy) {
         try {
+            val currentAnalyzerFps = updateAnalyzerFps()
             if (image.planes.size < 3) return
 
             val leftRgb = averageRegionRgb(
@@ -60,11 +66,31 @@ internal class GateColorAnalyzer(
                 rightRgb,
                 image.imageInfo.timestamp,
                 boundaryLines.keys,
-                boundaryLines
+                boundaryLines,
+                currentAnalyzerFps
             )
         } finally {
             image.close()
         }
+    }
+
+    private fun updateAnalyzerFps(): Float {
+        val now = SystemClock.elapsedRealtimeNanos()
+        if (fpsWindowStartNanos == 0L) {
+            fpsWindowStartNanos = now
+            framesInFpsWindow = 1
+            return analyzerFps
+        }
+
+        framesInFpsWindow++
+        val elapsedNanos = now - fpsWindowStartNanos
+        if (elapsedNanos >= 1_000_000_000L) {
+            analyzerFps =
+                framesInFpsWindow * 1_000_000_000f / elapsedNanos.toFloat()
+            fpsWindowStartNanos = now
+            framesInFpsWindow = 0
+        }
+        return analyzerFps
     }
 
     private fun detectBoundary(
